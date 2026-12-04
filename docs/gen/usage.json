@@ -238,6 +238,26 @@
     ]
   },
   {
+    "name": "BOX64_DYNAREC_ALIGNMENT",
+    "description": "Rebuild a Dynablock when one of its memory accesses faults on a misaligned address. The Linux build does not support it yet.",
+    "category": "Fragile or Legacy",
+    "wine": true,
+    "box64ec_only": true,
+    "configurator": false,
+    "options": [
+      {
+        "key": "0",
+        "description": "Do not rebuild, patch the faulting instruction in dynablock with a plain one. Faster, but the patched dynablock may lose its memory ordering.",
+        "default": false
+      },
+      {
+        "key": "1",
+        "description": "Rebuild the dynablock once an alignment is caught. Slower, but more accurate and stable.",
+        "default": true
+      }
+    ]
+  },
+  {
     "name": "BOX64_DYNAREC_BIGBLOCK",
     "description": "Enable building bigger DynaRec code blocks for better performance.",
     "category": "Performance",
@@ -309,7 +329,7 @@
       },
       {
         "key": "3",
-        "description": "Same as 2, with leaf call analysis that tries to duplicate leaf bodies into their callers. Only available for LoongArch for now.",
+        "description": "Same as 2, but also track dynablock usage so blocks are not reclaimed while still in use.",
         "default": false
       }
     ]
@@ -772,19 +792,19 @@
   },
   {
     "name": "BOX64_DYNAREC_TBB",
-    "description": "Enable or disable libtbb detection.",
+    "description": "Detect oneTBB (statically linked or libtbb) and emulate x86 TSO for its scheduler code range.",
     "category": "Compatibility",
     "wine": false,
     "configurator": false,
     "options": [
       {
         "key": "0",
-        "description": "Do not detect libtbb.",
+        "description": "Do not detect oneTBB.",
         "default": false
       },
       {
         "key": "1",
-        "description": "Detect libtbb and apply conservative settings.",
+        "description": "Detect oneTBB and apply strongmem=4 to its scheduler code range.",
         "default": true
       }
     ]
@@ -871,25 +891,6 @@
     ]
   },
   {
-    "name": "BOX64_DYNAREC_VOLATILE_METADATA",
-    "description": "Use volatile metadata parsed from PE files, only valid for 64bit Windows games.",
-    "category": "Performance",
-    "wine": false,
-    "configurator": false,
-    "options": [
-      {
-        "key": "0",
-        "description": "Do not use volatile metadata.",
-        "default": false
-      },
-      {
-        "key": "1",
-        "description": "Use volatile metadata, which will guide Box64 for better strong memory emulation.",
-        "default": true
-      }
-    ]
-  },
-  {
     "name": "BOX64_DYNAREC_WAIT",
     "description": "Wait or not for the building of a DynaRec code block to be ready.",
     "category": "Fragile or Legacy",
@@ -905,30 +906,6 @@
         "key": "1",
         "description": "Wait for a DynaRec code block to be ready.",
         "default": true
-      }
-    ]
-  },
-  {
-    "name": "BOX64_DYNAREC_WEAKBARRIER",
-    "description": "Tweak the memory barriers to reduce the performance impact by strong memory emulation.",
-    "category": "Fragile or Legacy",
-    "wine": true,
-    "configurator": false,
-    "options": [
-      {
-        "key": "0",
-        "description": "Use regular safe barrier.",
-        "default": false
-      },
-      {
-        "key": "1",
-        "description": "Use weak barriers to have more performance boost.",
-        "default": true
-      },
-      {
-        "key": "2",
-        "description": "All in 1, plus disable the last write barriers.",
-        "default": false
       }
     ]
   },
@@ -1323,25 +1300,6 @@
     ]
   },
   {
-    "name": "BOX64_LIBCEF",
-    "description": "Detect libcef and apply BOX64_MALLOC_HACK settings.",
-    "category": "Compatibility",
-    "wine": false,
-    "configurator": false,
-    "options": [
-      {
-        "key": "0",
-        "description": "Does nothing.",
-        "default": true
-      },
-      {
-        "key": "1",
-        "description": "Detect libcef, and apply BOX64_MALLOC_HACK=2 if detected.",
-        "default": false
-      }
-    ]
-  },
-  {
     "name": "BOX64_LIBGL",
     "description": "Set the name for libGL.",
     "category": "Libraries",
@@ -1399,30 +1357,6 @@
       {
         "key": "3",
         "description": "Enable verbose level Box64 logs.",
-        "default": false
-      }
-    ]
-  },
-  {
-    "name": "BOX64_MALLOC_HACK",
-    "description": "Behaviour when hooking malloc operators.",
-    "category": "Compatibility",
-    "wine": false,
-    "configurator": true,
-    "options": [
-      {
-        "key": "0",
-        "description": "Don't allow malloc operator to be redirected, rewriting code to use regular function.",
-        "default": true
-      },
-      {
-        "key": "1",
-        "description": "Allow malloc operator to be redirected.",
-        "default": false
-      },
-      {
-        "key": "2",
-        "description": "Like 0, but track special mmap/free (some redirected functions are inlined and cannot be redirected).",
         "default": false
       }
     ]
@@ -2279,7 +2213,8 @@
     "name": "BOX64_UNITYPLAYER",
     "description": "Detect UnityPlayer and apply conservative settings.",
     "category": "Compatibility",
-    "wine": false,
+    "wine": true,
+    "box64ec_only": true,
     "configurator": true,
     "options": [
       {

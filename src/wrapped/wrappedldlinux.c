@@ -2,7 +2,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#define _GNU_SOURCE         /* See feature_test_macros(7) */
 #include <dlfcn.h>
 
 #include "wrappedlibs.h"
@@ -38,6 +37,8 @@ void stSetup(box64context_t* context)
 {
     my___libc_stack_end = context->stack + context->stacksz;
 }
+
+EXPORT r_debug_t my__r_debug;
 
 #ifdef STATICBUILD
 #include <link.h>

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 // __USE_UNIX98 is needed for sttype / gettype definition
 #define __USE_UNIX98
-#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <pthread.h>
@@ -44,14 +43,18 @@ _Atomic int g_active_emu_workers = 0;
 typedef void (*vFppp_t)(void*, void*, void*);
 typedef void (*vFpi_t)(void*, int);
 typedef int (*iFppip_t)(void*, void*, int, void*);
-typedef int (*iFli_t)(long unsigned int, int);
+typedef int (*iFli_t)(pthread_t, int);
 typedef struct emuthread_s emuthread_t;
 
 static vFppp_t real_pthread_cleanup_push_defer = NULL;
 static vFpi_t real_pthread_cleanup_pop_restore = NULL;
 static iFppip_t real_pthread_cond_clockwait = NULL;
+#ifndef HAVE__PTHREAD_CLEANUP_PUSH
 void _pthread_cleanup_push(void* buffer, void* routine, void* arg);	// declare hidden functions
+#endif
+#ifndef HAVE__PTHREAD_CLEANUP_POP
 void _pthread_cleanup_pop(void* buffer, int exec);
+#endif
 // with glibc 2.34+, pthread_kill changed behaviour and might break some program, so using old version if possible
 // it will be pthread_kill@GLIBC_2.17 on aarch64, but it's GLIBC_2.2.5 on x86_64
 static iFli_t real_phtread_kill_old = NULL;
@@ -261,6 +264,11 @@ void thread_set_emu(x64emu_t* emu)
 	pthread_setspecific(thread_key, et);
 }
 
+int thread_emu_ready(void)
+{
+	return thread_key_ready;
+}
+
 x64emu_t* thread_get_emu_no_create(void)
 {
 	if(!thread_key_ready) return NULL;
@@ -278,7 +286,7 @@ x64emu_t* thread_get_emu(void)
 		int stacksize = 256*1024;
 		void* stack = NULL;
 		if(box64_is32bits)
-			stack = mmap64(NULL, stacksize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT, -1, 0);
+			stack = mmap(NULL, stacksize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT, -1, 0);
 		else
             stack = InternalMmap(NULL, stacksize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_GROWSDOWN, -1, 0);
 		if(stack!=MAP_FAILED && !box64_quit)	// to avoid marking memory when box64 is quitting
@@ -302,7 +310,7 @@ void thread_set_et(emuthread_t* et)
 	#ifdef BAD_PKILL
 	if(et && !et->self)
 		et->self = (uintptr_t)pthread_self();
-	add_thread((void*)(et?et->self:pthread_self()), et);
+	add_thread((void*)(et?et->self:(uintptr_t)pthread_self()), et);
 	#endif
 	pthread_setspecific(thread_key, et);
 }
@@ -322,6 +330,8 @@ static void* pthread_routine(void* p)
 	pthread_setspecific(thread_key, p);
 	// call the function
 	emuthread_t *et = (emuthread_t*)p;
+	while(et->pthread_t_addr && !__atomic_load_n(&et->pthread_t_ready, __ATOMIC_ACQUIRE))
+		SchedYield();
 	et->emu->type = EMUTYPE_MAIN;
 	// setup callstack and run...
 	x64emu_t* emu = et->emu;
@@ -475,7 +485,7 @@ EXPORT int my_pthread_attr_init(x64emu_t* emu, pthread_attr_t* attr)
 	PTHREAD_ATTR_UNALIGN(attr);
 	return ret;
 }
-#ifndef ANDROID
+#ifdef HAVE_PTHREAD_ATTR_GETAFFINITY_NP
 EXPORT int my_pthread_attr_getaffinity_np(x64emu_t* emu, pthread_attr_t* attr, size_t cpusize, void* cpuset)
 {
 	(void)emu;
@@ -488,6 +498,8 @@ EXPORT int my_pthread_attr_getaffinity_np(x64emu_t* emu, pthread_attr_t* attr, s
 	}
 	return ret;
 }
+#endif
+#ifdef HAVE_PTHREAD_ATTR_SETAFFINITY_NP
 EXPORT int my_pthread_attr_setaffinity_np(x64emu_t* emu, pthread_attr_t* attr, size_t cpusize, void* cpuset)
 {
 	(void)emu;
@@ -648,6 +660,7 @@ EXPORT int my_pthread_create(x64emu_t *emu, void* t, void* attr, void* start_rou
 	et->emu = emuthread;
 	et->fnc = (uintptr_t)start_routine;
 	et->arg = arg;
+	et->pthread_t_addr = t;
 	#ifdef DYNAREC
 	if(BOX64ENV(dynarec)) {
 		// pre-creation of the JIT code for the entry point of the thread
@@ -664,9 +677,12 @@ EXPORT int my_pthread_create(x64emu_t *emu, void* t, void* attr, void* start_rou
 	#endif
 	// create thread
 	PTHREAD_ATTR_ALIGN(attr);
-	return pthread_create((pthread_t*)t, PTHREAD_ATTR(attr),
+	int ret = pthread_create((pthread_t*)t, PTHREAD_ATTR(attr),
 		pthread_routine, et);
 	// no need too unalign for attr, it's const
+	// publish the guest pthread_t before the new thread runs guest code
+	__atomic_store_n(&et->pthread_t_ready, 1, __ATOMIC_RELEASE);
+	return ret;
 }
 
 void* my_prepare_thread(x64emu_t *emu, void* f, void* arg, int ssize, void** pet)
@@ -941,6 +957,8 @@ EXPORT int my_pthread_getaffinity_np_old(x64emu_t* emu, pthread_t thread, void* 
 			cpumask_maxcpu(cpuset, 128, BOX64ENV(maxcpu));
 		}
 	}
+
+	return ret;
 }
 
 
@@ -1088,7 +1106,7 @@ EXPORT int my_pthread_mutexattr_setkind_np(x64emu_t* emu, my_mutexattr_t *attr, 
 }
 EXPORT int my_pthread_mutexattr_setprioceiling(x64emu_t* emu, my_mutexattr_t *attr, int p)
 {
-#if !defined(TERMUX) && !defined(ANDROID)
+#ifdef HAVE_PTHREAD_MUTEXATTR_SETPRIOCEILING
 	(void)emu;
 	my_mutexattr_t mattr = {0};
 	mattr.x86 = attr->x86;
@@ -1450,6 +1468,7 @@ void init_pthread_helper()
 
 	// search for older symbol for pthread_kill
 	{
+#ifdef HAVE_DLVSYM
 		char buff[50];
 		for(int i=0; i<34 && !real_phtread_kill_old; ++i) {
 			snprintf(buff, 50, "GLIBC_2.%d", i);
@@ -1460,6 +1479,7 @@ void init_pthread_helper()
 		real_phtread_kill_old = (iFli_t)dlvsym(NULL, "pthread_kill", "GLIBC_2.2.5");
 	if(!real_phtread_kill_old) {
 		printf_log(LOG_INFO, "Warning, older then 2.34 pthread_kill not found, using current one\n");
+#endif
 		real_phtread_kill_old = (iFli_t)pthread_kill;
 	}
 

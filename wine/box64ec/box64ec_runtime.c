@@ -35,7 +35,7 @@ int Box64EC_IsPrivilegedInstruction(void* addr)
               op == 0xf3));
 
     if ((op >= 0x6c && op <= 0x6f) ||
-        (op >= 0xe4 && op <= 0xef) ||
+        (op >= 0xe4 && op <= 0xe7) || (op >= 0xec && op <= 0xef) ||
         op == 0xf4 || op == 0xfa || op == 0xfb)
         return 1;
     if (op != 0x0f || length == 15)
@@ -97,6 +97,15 @@ void Box64EC_FatalEnterJit(unsigned reason)
     RtlExitUserProcess(STATUS_ILLEGAL_INSTRUCTION);
 }
 
+#ifdef DYNAREC
+int Box64EC_FastCallback;   // native to x64 callbacks enter the JIT from module.S, see enter_jit_frame
+
+// the Dynarec does not inline native calls yet
+typedef void (*wrapper_t)(x64emu_t* emu, uintptr_t fnc);
+int isSimpleWrapper(wrapper_t fun) { return 0; }
+int isRetX87Wrapper(wrapper_t fun) { return 0; }
+#endif
+
 static void run_emu(x64emu_t* emu)
 {
     if (Box64EC_PollSuspend()) {
@@ -105,7 +114,12 @@ static void run_emu(x64emu_t* emu)
     }
 
     Box64EC_ApplyLiveMxcsr(emu);
-    Run(emu, 0);
+#ifdef DYNAREC
+    if (BOX64ENV(dynarec))
+        DynaRun(emu);
+    else
+#endif
+        Run(emu, 0);
 }
 
 void Box64EC_ResetAbandonedEmuRun(box64ec_thr_t* state, x64emu_t* emu)
@@ -116,6 +130,7 @@ void Box64EC_ResetAbandonedEmuRun(box64ec_thr_t* state, x64emu_t* emu)
         return;
     emu->jmpbuf = NULL;
     emu->flags.jmpbuf_ready = 0;
+    Box64EC_ResetCallretStack(emu);
 }
 
 void Box64EC_EnterX64(uint64_t rip)
@@ -131,7 +146,8 @@ void Box64EC_EnterX64(uint64_t rip)
     }
 
     thr = Box64EC_GetThreadState();
-    nested = thr ? thr->enter_depth : 0;
+    /* BeginSimulation runs at depth 0: a live JIT frame also means an outer activation waits */
+    nested = (thr ? thr->enter_depth : 0) || emu->jit_frame;
     if (thr) {
         thr->enter_depth++;
         /* Only the outermost entry clears pending - nested SEH/CALL_S must
@@ -146,6 +162,9 @@ void Box64EC_EnterX64(uint64_t rip)
     area->InSimulation = TRUE;
 
     process_pending_cross_process_work();
+    /* callback from a fast native call: the caller's x87 state and EFlags are in emu */
+    if (nested)
+        merge_unmapped_context_from_emu(emu, area->ContextAmd64);
     context_to_emu(area->ContextAmd64, emu);
     R_RIP = rip;
 
@@ -173,8 +192,30 @@ void Box64EC_EnterX64(uint64_t rip)
     /* Keep InSimulation=1 until asm TakePending + ExitFunctionEC / enter_jit
      * restore path clears it - prevents nested EnterX64 wiping pending_exit. */
     emu_to_context(emu, area->ContextAmd64);
+    /* the outer activation goes on running, the callback's exit is not its own */
+    if (nested)
+        emu->quit = 0;
     finish_enter(thr);
 }
+
+#ifdef DYNAREC
+/* The callback did not return the usual way, enter_jit_frame handed it over after
+ * arm64_epilog: finish as Box64EC_EnterX64 does after its run_emu */
+void Box64EC_FastCallbackLeave(void)
+{
+    CHPE_V2_CPU_AREA_INFO* area = Box64EC_GetCpuArea();
+    x64emu_t* emu = (x64emu_t*)area->EmulatorData[EC_DATA_EMU];
+    box64ec_thr_t* thr = Box64EC_GetThreadState();
+    int nested = (thr && thr->enter_depth > 1) || emu->jit_frame;   /* enter_depth is already counted */
+
+    if (!emu->quit)
+        run_emu(emu);
+    emu_to_context(emu, area->ContextAmd64);
+    if (nested)
+        emu->quit = 0;
+    finish_enter(thr);
+}
+#endif
 
 void Box64EC_BeginSimulation(void)
 {
@@ -200,8 +241,11 @@ void Box64EC_BeginSimulation(void)
         t->pending_callback_seq = 0;
     }
     area->InSimulation = TRUE;
-    /* Wine filled ContextAmd64; merge sticky EFlags from prior emu state. */
-    merge_eflags_from_emu(emu, area->ContextAmd64);
+    /* restarts on the emulator stack base, no earlier activation can resume */
+    Box64EC_ResetCallretStack(emu);
+    /* Wine filled ContextAmd64 from an ARM64 context, which cannot carry the
+     * x87 control/status/tag words nor all EFlags: keep them from the emu. */
+    merge_unmapped_context_from_emu(emu, area->ContextAmd64);
     context_to_emu(area->ContextAmd64, emu);
     emu->quit = 0;
     run_emu(emu);

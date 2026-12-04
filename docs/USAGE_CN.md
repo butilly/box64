@@ -80,7 +80,7 @@ BOX64_DYNAREC_CALLRET=1
  * 0: 不优化 CALL/RET，使用跳转表。
  * 1: 尝试优化 CALL/RET，在可能的情况下跳过跳转表。
  * 2: 尝试优化 CALL/RET，在可能的情况下跳过跳转表，同时增加对返回到脏/已修改代码块的代码的处理。在 WowBox64 上不可用。 [默认值]
- * 3: 在 2 的基础上，对叶子函数进行分析，并将符合条件的叶子函数体复制到调用方。目前仅支持龙架构。
+ * 3: 在 2 的基础上，额外跟踪代码块的使用情况，避免回收仍在使用中的代码块。
 
 ### BOX64_DYNAREC_DF
 
@@ -163,13 +163,6 @@ BOX64_DYNAREC_CALLRET=1
  * 3: 包含 2 的全部内容，外加定期添加更多内存屏障。
  * 4: 模仿 x86 TSO，类似 QEMU 的方法，可用于评估目的。
 
-### BOX64_DYNAREC_VOLATILE_METADATA
-
-使用从 PE 文件解析的 volatile 元数据，仅对 64 位 Windows 游戏有效。
-
- * 0: 不使用 volatile 元数据。
- * 1: 使用 volatile 元数据，将指导 Box64 进行更好的强内存模拟。 [默认值]
-
 ### BOX64_DYNACACHE
 
 启用或禁用动态重编译器缓存（DynaCache）。此选项默认为 1（启用）。DynaCache 默认将文件写入 home 文件夹，生成新缓存文件时会根据 BOX64_DYNACACHE_LIMIT 控制文件夹大小。
@@ -245,14 +238,6 @@ Skip N first CPU cores (Is apply before MAXCPU) 在 WowBox64 中可用。
  * 0: 不等待，改用解释器，可能在大量多线程或 JIT 程序上略微加速。
  * 1: 等待代码块构建完成。 [默认值]
 
-### BOX64_DYNAREC_WEAKBARRIER
-
-调整内存屏障以减少强内存模拟的性能影响。 在 WowBox64 中可用。
-
- * 0: 使用常规安全屏障。
- * 1: 使用弱屏障以获得更多性能提升。 [默认值]
- * 2: 包含 1 的全部内容，外加禁用最后的写屏障。
-
 ## 兼容性
 
 ### BOX64_AES
@@ -308,10 +293,10 @@ Skip N first CPU cores (Is apply before MAXCPU) 在 WowBox64 中可用。
 
 ### BOX64_DYNAREC_TBB
 
-启用或禁用 libtbb 检测。
+检测 oneTBB（静态链接或 libtbb），并为其调度器代码范围模拟 x86 TSO。
 
- * 0: 不检测 libtbb。
- * 1: 检测 libtbb 并应用保守设置。 [默认值]
+ * 0: 不检测 oneTBB。
+ * 1: 检测 oneTBB 并对其调度器代码范围应用 strongmem=4。 [默认值]
 
 ### BOX64_DYNAREC_X87DOUBLE
 
@@ -362,21 +347,6 @@ Skip N first CPU cores (Is apply before MAXCPU) 在 WowBox64 中可用。
 
  * 0: 不执行任何操作。
  * 1: 检测 libjvm，并在检测到时应用 BOX64_DYNAREC_BIGBLOCK=0 BOX64_DYNAREC_STRONGMEM=1 BOX64_SSE42=0。 [默认值]
-
-### BOX64_LIBCEF
-
-检测 libcef 并应用 BOX64_MALLOC_HACK 设置。
-
- * 0: 不执行任何操作。 [默认值]
- * 1: 检测 libcef，并在检测到时应用 BOX64_MALLOC_HACK=2。
-
-### BOX64_MALLOC_HACK
-
-挂钩 malloc 操作符时的行为。
-
- * 0: 不允许重定向 malloc 操作符，重写代码使用常规函数。 [默认值]
- * 1: 允许重定向 malloc 操作符。
- * 2: 与 0 类似，但追踪特殊的 mmap/free（某些内联的重定向函数无法被重定向）。
 
 ### BOX64_MAXCPU
 
@@ -492,7 +462,7 @@ SSE Flush to 0 FLAGS的行为，同时追踪 SSE 异常 FLAGS。 在 WowBox64 �
 
 ### BOX64_UNITYPLAYER
 
-检测 UnityPlayer 并应用保守设置。
+检测 UnityPlayer 并应用保守设置。 在 WowBox64 中可用。
 
  * 0: 不执行任何操作。
  * 1: 检测 UnityPlayer（Windows 或 Linux），并在检测到时应用 BOX64_UNITY=1。 [默认值]
