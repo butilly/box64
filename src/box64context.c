@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#define _GNU_SOURCE         /* See feature_test_macros(7) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -144,6 +143,29 @@ static void atfork_child_box64context(void)
     void CancelBlock64(int need_lock);
     CancelBlock64(0);
     #endif
+}
+
+void custommem_reset_after_fork(void);
+extern FILE* ftrace;
+void box64_clone_lock_stdio(void)
+{
+    flockfile(stdout);
+    flockfile(stderr);
+    if(ftrace && ftrace!=stdout && ftrace!=stderr)
+        flockfile(ftrace);
+}
+void box64_clone_unlock_stdio(void)
+{
+    if(ftrace && ftrace!=stdout && ftrace!=stderr)
+        funlockfile(ftrace);
+    funlockfile(stderr);
+    funlockfile(stdout);
+}
+void box64_reset_locks_in_new_process(void)
+{
+    atfork_child_box64context();
+    custommem_reset_after_fork();
+    box64_clone_unlock_stdio();
 }
 
 int box64_cycle_log_initialized = 0;
@@ -441,12 +463,24 @@ void FreeBox64Context(box64context_t** context)
 int AddElfHeader(box64context_t* ctx, elfheader_t* head) {
     int idx = 0;
     mutex_lock(&ctx->mutex_tls);
+    if (ctx->no_main_elf) {
+        // slot 0 is reserved for the (absent) main elf, so make sure it exists and is never used
+        if (!ctx->elfs) {
+            ctx->elfcap = 16;
+            ctx->elfs = (elfheader_t**)box_calloc(ctx->elfcap, sizeof(elfheader_t*));
+            ctx->elfsize = 1;
+        } else if (ctx->elfsize < 1) {
+            ctx->elfsize = 1;
+        }
+        idx = 1;
+    }
     while(idx<ctx->elfsize && ctx->elfs[idx]) idx++;
     if(idx == ctx->elfsize) {
         if(idx==ctx->elfcap) {
             // resize...
             ctx->elfcap += 16;
             ctx->elfs = (elfheader_t**)box_realloc(ctx->elfs, sizeof(elfheader_t*) * ctx->elfcap);
+            memset(ctx->elfs + ctx->elfsize, 0, (ctx->elfcap - ctx->elfsize) * sizeof(elfheader_t*));
         }
         ctx->elfs[idx] = head;
         ctx->elfsize++;

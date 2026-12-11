@@ -35,6 +35,12 @@ uintptr_t geted(dynarec_arm_t* dyn, uintptr_t addr, int ninst, uint8_t nextop, u
     int lock = l?((l==LOCK_LOCK)?1:2):0;
     if(lock==2) *l = 0;
 
+    if(dyn->insts[ninst].use_lrcpc) {
+        if(!unscaled) {
+            NOLRCPC();
+        } else { absmax = 0; mask=0;}
+    } // there is no "Scaled" version, only Unscaled
+
     if(rex.is32bits && rex.is67)
         return geted16(dyn, addr, ninst, nextop, ed, hint, fixaddress, unscaled, absmax, mask, rex, s);
 
@@ -44,7 +50,7 @@ uintptr_t geted(dynarec_arm_t* dyn, uintptr_t addr, int ninst, uint8_t nextop, u
     uint8_t scratch = x2;
     *fixaddress = 0;
     if(hint>0) ret = hint;
-    if(hint>0 && hint<xRAX) scratch = hint;
+    if(hint>0 && !IS_GPR(hint)) scratch = hint;
     int absmin = 0;
     if(s) absmin=-absmax;
     int seg_done = 0;
@@ -198,7 +204,7 @@ uintptr_t geted(dynarec_arm_t* dyn, uintptr_t addr, int ninst, uint8_t nextop, u
                         }
                         ADDy_REG_LSL(ret, scratch, TO_NAT(sib_reg), (sib>>6));
                     } else {
-                        PASS3(int tmp = TO_NAT(sib & 0x07) + (rex.b << 3));
+                        PASS3(int tmp = TO_NAT((sib & 0x07) + (rex.b << 3)));
                         if(sub) {
                             SUBy_REG(ret, tmp, scratch);
                         } else {
@@ -221,8 +227,9 @@ uintptr_t geted(dynarec_arm_t* dyn, uintptr_t addr, int ninst, uint8_t nextop, u
         ret = hint;
     }
     if(rex.seg && !seg_done) {
+        scratch = (hint>0 && !IS_GPR(hint)) ? hint : x2;
         if(scratch==ret)
-            scratch=ret+1;
+            scratch = xLR;  // dead between opcodes, ret+1 can be a guest register
         grab_segdata(dyn, addr, ninst, scratch, rex.seg);
         //seg offset is 64bits, so no truncation here
         ADDx_REGy(hint, scratch, ret);
@@ -314,7 +321,7 @@ uintptr_t geted16(dynarec_arm_t* dyn, uintptr_t addr, int ninst, uint8_t nextop,
 
     if(rex.seg) {
         if(scratch==ret)
-            scratch=ret+1;
+            scratch = xLR;
         grab_segdata(dyn, addr, ninst, scratch, rex.seg);
         //seg offset is 64bits, so no truncation here
         if(IS_GPR(ret)) {
@@ -343,8 +350,10 @@ void jump_to_epilog(dynarec_arm_t* dyn, uintptr_t ip, int reg, int ninst)
     TABLE64C(x2, const_epilog);
     SMEND();
     CHECK_DFNONE(0);
-    if (BOX64DRENV(dynarec_callret) >= 2)
+#ifndef BOX64EC // x6 is guest R9, CALLRET 3 is not supported
+    if (BOX64DRENV(dynarec_callret) >= 3)
         doLeaveBlock(dyn, ninst, x4, x5, x6);
+#endif
     BR(x2);
 }
 
@@ -419,8 +428,10 @@ void jump_to_next(dynarec_arm_t* dyn, uintptr_t ip, int reg, int ninst, int is32
     if(reg!=x1) {
         MOVx_REG(x1, xRIP);
     }
-    if(BOX64DRENV(dynarec_callret) >= 2 && !dyn->insts[ninst].x64.has_callret)
+#ifndef BOX64EC // x6 is guest R9, CALLRET 3 is not supported
+    if(BOX64DRENV(dynarec_callret) >= 3 && !dyn->insts[ninst].x64.has_callret)
         doLeaveBlock(dyn, ninst, x4, x5, x6);
+#endif
     // #ifdef HAVE_TRACE
     // The BLR form is only for gdb backtraces, but it breaks the
     // return-address-stack prediction on every block-to-block jump, which is
@@ -443,14 +454,19 @@ void ret_to_next(dynarec_arm_t* dyn, uintptr_t ip, int ninst, rex_t rex)
     SMEND();
     if(BOX64DRENV(dynarec_callret)) {
         // pop the actual return address for ARM stack
-        LDPx_S7_postindex(xLR, x6, xSP, 16);
-        SUBx_REG(x6, x6, xRIP); // is it the right address?
-        if (BOX64DRENV(dynarec_callret) >= 2)
-            doLeaveBlock(dyn, ninst, x4, x5, x3);
-        CBNZx(x6, 2*4);
+        LDPx_S7_postindex(xLR, x5, xCallRetSP, 16);
+        SUBx_REG(x5, x5, xRIP); // is it the right address?
+        if (BOX64DRENV(dynarec_callret) >= 3)
+            doLeaveBlock(dyn, ninst, x4, x2, x3);
+        CBNZx(x5, 2*4);
         RET(xLR);
         // not the correct return address, regular jump, but purge the stack first, it's unsync now...
+#ifdef BOX64EC
+        // keep the activation's sentinel
+        LDRx_U12(xCallRetSP, xEmu, offsetof(x64emu_t, callret_sp_top));
+#else
         SUBx_U12(xSP, xSavedSP, 16);
+#endif
     }
     NOTEST(x2);
     int dest = indirect_lookup(dyn, ninst, rex.is32bits, x2, x3);
@@ -539,9 +555,93 @@ void iret_to_next(dynarec_arm_t* dyn, uintptr_t ip, int ninst, int is32bits, int
     jump_to_epilog(dyn, 0, xRIP, ninst);
 }
 
+static void apply_mxcsr_rounding(dynarec_arm_t* dyn, int ninst, int mxcsr, int scratch, int fpcr)
+{
+    MAYUSE(dyn); MAYUSE(ninst);
+    RBITw(scratch, mxcsr);
+    LSRw(scratch, scratch, 17);
+    EORw_REG_LSR(scratch, scratch, fpcr, 22);
+    ANDw_mask(scratch, scratch, 0, 1);
+    CBZw(scratch, 12);
+    EORx_REG_LSL(fpcr, fpcr, scratch, 22);
+    MSR_fpcr(fpcr);
+}
+
+void simd_sync_rounding(dynarec_arm_t* dyn, int ninst, int mxcsr, int scratch, int fpcr)
+{
+    if (mxcsr == xZR) {
+        LDRw_U12(scratch, xEmu, offsetof(x64emu_t, mxcsr));
+        mxcsr = scratch;
+    }
+    MRS_fpcr(fpcr);
+    apply_mxcsr_rounding(dyn, ninst, mxcsr, scratch, fpcr);
+}
+
+void emit_ldmxcsr(dynarec_arm_t* dyn, int ninst, int mxcsr)
+{
+    STRw_U12(mxcsr, xEmu, offsetof(x64emu_t, mxcsr));
+    if (!BOX64ENV(sse_flushto0)) {
+        simd_sync_rounding(dyn, ninst, mxcsr, x2, x3);
+        return;
+    }
+
+    const int control = x2;
+    const int original = x3;
+    const int bits = x4;
+    MRS_fpcr(original);
+    MOVx_REG(control, original);
+    LSRw(bits, mxcsr, 15);
+    BFIx(control, bits, 24, 1);
+    EORw_REG_LSR(bits, bits, mxcsr, 1);
+    BFIx(control, bits, 1, 1);
+    RBITw(bits, mxcsr);
+    LSRw(bits, bits, 17);
+    BFIx(control, bits, 22, 2);
+    EORx_REG(bits, control, original);
+    CBZx(bits, 8);
+    MSR_fpcr(control);
+
+    UBFXw(bits, mxcsr, 1, 5);
+    BFIw(mxcsr, bits, 2, 4);
+    LSRw(bits, bits, 4);
+    BFIw(mxcsr, bits, 1, 1);
+    MRS_fpsr(original);
+    EORw_REG(bits, mxcsr, original);
+    ANDw_mask(bits, bits, 0, 5);
+    CBZw(bits, 12);
+    EORx_REG(original, original, bits);
+    MSR_fpsr(original);
+}
+
+#ifndef BOX64EC
+_Static_assert(offsetof(x64emu_t, mxcsr) == ARM64_EMU_MXCSR_OFFSET, "arm64 MXCSR offset");
+
+static void restore_host_rounding(dynarec_arm_t* dyn, int ninst)
+{
+    MAYUSE(dyn); MAYUSE(ninst);
+    LDRx_U12(8, xSavedSP, ARM64_FRAME_FPCR_OFFSET);
+    MRS_fpcr(9);
+    EORx_REG(8, 8, 9);
+    ANDw_mask(8, 8, 10, 1);
+    CBZw(8, 12);
+    EORx_REG(9, 9, 8);
+    MSR_fpcr(9);
+}
+
+static void save_host_rounding(dynarec_arm_t* dyn, int ninst)
+{
+    MAYUSE(dyn); MAYUSE(ninst);
+    MRS_fpcr(9);
+    STRx_U12(9, xSavedSP, ARM64_FRAME_FPCR_OFFSET);
+    LDRw_U12(8, xEmu, offsetof(x64emu_t, mxcsr));
+    apply_mxcsr_rounding(dyn, ninst, 8, 8, 9);
+}
+#endif
+
 void call_c(dynarec_arm_t* dyn, int ninst, arm64_consts_t fnc, int reg, int ret, int saveflags, int savereg)
 {
     MAYUSE(fnc);
+    dyn->insts[ninst].host_call = 1;
     CHECK_DFNONE(1);
     #if STEP == 0
     dyn->insts[ninst].nat_flags_op = NAT_FLAG_OP_UNUSABLE;
@@ -558,14 +658,21 @@ void call_c(dynarec_arm_t* dyn, int ninst, arm64_consts_t fnc, int reg, int ret,
         STPx_S7_offset(xRSP, xRBP, xEmu, offsetof(x64emu_t, regs[_SP]));
         STPx_S7_offset(xRSI, xRDI, xEmu, offsetof(x64emu_t, regs[_SI]));
         STPx_S7_offset(xR8,  xR9,  xEmu, offsetof(x64emu_t, regs[_R8]));
+#ifdef BOX64EC
+        // R10 and R11 are not preserved by the C call in the EC map
+        STPx_S7_offset(xR10, xR11, xEmu, offsetof(x64emu_t, regs[_R10]));
+#endif
         fpu_pushcache(dyn, ninst, savereg, 0);
         for(int i=0; i<dyn->n.fpu_scratch; ++i)
             VSTR128_S9_preindex(SCRATCH0+i, xSP, -16);
     }
     #ifdef _WIN32
-    LDRx_U12(xR8, xEmu, offsetof(x64emu_t, win64_teb));
+    LDRx_U12(xTEB, xEmu, offsetof(x64emu_t, win64_teb));
     #endif
     TABLE64C(reg, fnc);
+#ifndef BOX64EC
+    if (ret != -2 && !dyn->x87round_active) restore_host_rounding(dyn, ninst);
+#endif
     BLR(reg);
     if(ret>=0) {
         MOVx_REG(ret, xEmu);
@@ -574,6 +681,9 @@ void call_c(dynarec_arm_t* dyn, int ninst, arm64_consts_t fnc, int reg, int ret,
         for(int i=dyn->n.fpu_scratch-1; i>=0; --i)
             VLDR128_S9_postindex(SCRATCH0+i, xSP, 16);
         LDPx_S7_postindex(xEmu, savereg, xSP, 16);
+#ifndef BOX64EC
+        if (!dyn->x87round_active) save_host_rounding(dyn, ninst);
+#endif
         #define GO(A, B) if(ret==x##A) {                                        \
             LDRx_U12(x##B, xEmu, offsetof(x64emu_t, regs[_##B]));               \
         } else if(ret==x##B) {                                                  \
@@ -586,21 +696,30 @@ void call_c(dynarec_arm_t* dyn, int ninst, arm64_consts_t fnc, int reg, int ret,
         GO(RSP, RBP);
         GO(RSI, RDI);
         GO(R8, R9);
+#ifdef BOX64EC
+        GO(R10, R11);
+#endif
         #undef GO
         fpu_popcache(dyn, ninst, savereg, 0);   // savereg will not be used
     }
     if(saveflags) {
         LDRx_U12(xFlags, xEmu, offsetof(x64emu_t, eflags));
     }
+#ifdef BOX64EC
+    // x87pc is x5, the pop above restored an argument: reload it
+    NATIVE_RESTORE_X87PC();
+#else
     if(savereg!=x87pc && dyn->need_x87check) {
         NATIVE_RESTORE_X87PC();
     }
+#endif
     //SET_NODF();
 }
 
 void call_d(dynarec_arm_t* dyn, int ninst, arm64_consts_t fnc, int ret, int arg1, int arg2, int sav1, int sav2)
 {
     MAYUSE(fnc);
+    dyn->insts[ninst].host_call = 1;
     CHECK_DFNONE(1);
     #if STEP == 0
     dyn->insts[ninst].nat_flags_op = NAT_FLAG_OP_UNUSABLE;
@@ -614,17 +733,23 @@ void call_d(dynarec_arm_t* dyn, int ninst, arm64_consts_t fnc, int ret, int arg1
     STPx_S7_offset(xRSP, xRBP, xEmu, offsetof(x64emu_t, regs[_SP]));
     STPx_S7_offset(xRSI, xRDI, xEmu, offsetof(x64emu_t, regs[_SI]));
     STPx_S7_offset(xR8,  xR9,  xEmu, offsetof(x64emu_t, regs[_R8]));
+#ifdef BOX64EC
+    STPx_S7_offset(xR10, xR11, xEmu, offsetof(x64emu_t, regs[_R10]));   // not preserved by the C call, as in call_c
+#endif
     STRx_U12(xFlags, xEmu, offsetof(x64emu_t, eflags));
     fpu_pushcache(dyn, ninst, x87pc, 0);
 
     #ifdef _WIN32
-    LDRx_U12(xR8, xEmu, offsetof(x64emu_t, win64_teb));
+    LDRx_U12(xTEB, xEmu, offsetof(x64emu_t, win64_teb));
     #endif
     if(arg1!=-1)
         FMOVD(0, arg1);
     if(arg2!=-1)
         FMOVD(1, arg2);
     TABLE64C(x87pc, fnc);
+#ifndef BOX64EC
+    if (!dyn->x87round_active) restore_host_rounding(dyn, ninst);
+#endif
     BLR(x87pc);
     if(ret!=-1)
         FMOVD(ret, 0);  // will not work if ret is 0..7 and XMM are used
@@ -632,21 +757,29 @@ void call_d(dynarec_arm_t* dyn, int ninst, arm64_consts_t fnc, int ret, int arg1
         LDPx_S7_postindex((sav1>0)?sav1:xZR, (sav2>0)?sav2:xZR, xSP, 16);
     }
     LDPx_S7_postindex(xEmu, x87pc, xSP, 16);
+#ifndef BOX64EC
+    if (!dyn->x87round_active) save_host_rounding(dyn, ninst);
+#endif
     #define GO(A, B) LDPx_S7_offset(x##A, x##B, xEmu, offsetof(x64emu_t, regs[_##A]))
     GO(RAX, RCX);
     GO(RDX, RBX);
     GO(RSP, RBP);
     GO(RSI, RDI);
     GO(R8, R9);
+#ifdef BOX64EC
+    GO(R10, R11);
+#endif
     #undef GO
     LDRx_U12(xFlags, xEmu, offsetof(x64emu_t, eflags));
     fpu_popcache(dyn, ninst, x1, 0);   // savereg will not be used
     //SET_NODF();
 }
 
-void call_n(dynarec_arm_t* dyn, int ninst, void* fnc, int w)
+void call_n(dynarec_arm_t* dyn, int ninst, void* fnc, int w, uintptr_t retaddr)
 {
     MAYUSE(fnc);
+    dyn->insts[ninst].host_call = 1;
+    dyn->insts[ninst].host_call_clobber = 1;
     CHECK_DFNONE(1);
     #if STEP == 0
     dyn->insts[ninst].nat_flags_op = NAT_FLAG_OP_UNUSABLE;
@@ -657,6 +790,9 @@ void call_n(dynarec_arm_t* dyn, int ninst, void* fnc, int w)
     // RDI, RSI, RDX, RCX, R8, R9 are used for function call
     STPx_S7_preindex(xEmu, xRBX, xSP, -16);   // ARM64 stack needs to be 16byte aligned
     STPx_S7_offset(xRSP, xRBP, xEmu, offsetof(x64emu_t, regs[_SP]));
+    // publish RIP for signals in native code.
+    MOV64x(x3, retaddr);
+    STRx_U12(x3, xEmu, offsetof(x64emu_t, ip));
     // float and double args
     if(abs(w)>1) {
         MESSAGE(LOG_DUMP, "Getting %d XMM args\n", abs(w)-1);
@@ -677,9 +813,12 @@ void call_n(dynarec_arm_t* dyn, int ninst, void* fnc, int w)
     MOVx_REG(x5, xR9);
     // native call
     TABLE64_(16, *(uintptr_t*)fnc);    // using x16 as scratch regs for call address
-    // Note that if need_reloc is active, the TABLE64 will trigger cancel block, 
+    // Note that if need_reloc is active, the TABLE64 will trigger cancel block,
     // because native function might be very different on a next run: different function address, different brick, different everything basicaly
     // and we don't have a relocation mecanism here, it's too complex
+#ifndef BOX64EC
+    restore_host_rounding(dyn, ninst);
+#endif
     BLR(16);
     // put return value in x64 regs
     if(w>0) {
@@ -688,6 +827,9 @@ void call_n(dynarec_arm_t* dyn, int ninst, void* fnc, int w)
     }
     // all done, restore all regs
     LDPx_S7_postindex(xEmu, xRBX, xSP, 16);
+#ifndef BOX64EC
+    save_host_rounding(dyn, ninst);
+#endif
     #define GO(A, B) LDPx_S7_offset(x##A, x##B, xEmu, offsetof(x64emu_t, regs[_##A]))
     GO(RSP, RBP);
     #undef GO
@@ -1411,6 +1553,7 @@ int x87_setround(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3)
 {
     MAYUSE(dyn); MAYUSE(ninst);
     MAYUSE(s1); MAYUSE(s2);
+    dyn->x87round_active = 1;
     LDRw_U12(s1, xEmu, offsetof(x64emu_t, cw));
     BFXILw(s1, s1, 10, 2);
     UBFXw(s2, s1, 1, 1);        // bit 1 of round in bit 0 (zero extented) of s2
@@ -1422,27 +1565,13 @@ int x87_setround(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3)
     return s3;
 }
 
-// Set rounding according to mxcsr flags, return reg to restore flags
-int sse_setround(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3)
-{
-    MAYUSE(dyn); MAYUSE(ninst);
-    MAYUSE(s1); MAYUSE(s2);
-    LDRw_U12(s1, xEmu, offsetof(x64emu_t, mxcsr));
-    RBITw(s2, s1);              // round is on bits 13-14 on x64,
-    LSRw(s2, s2, 17);           // but we want the reverse of that
-    MRS_fpcr(s1);               // get fpscr
-    MOVx_REG(s3, s1);
-    BFIx(s1, s2, 22, 2);     // inject new round
-    MSR_fpcr(s1);               // put new fpscr
-    return s3;
-}
-
 // Restore round flag
 void x87_restoreround(dynarec_arm_t* dyn, int ninst, int s1)
 {
     MAYUSE(dyn); MAYUSE(ninst);
     MAYUSE(s1);
-    MSR_fpcr(s1);               // put back fpscr
+    dyn->x87round_active = 0;
+    MSR_fpcr(s1);
 }
 
 // MMX helpers
@@ -1542,8 +1671,9 @@ int sse_get_reg_empty(dynarec_arm_t* dyn, int ninst, int s1, int a)
         dyn->n.xmm_used |= 1<<a;
         return dyn->n.ssecache[a].reg;
     }
+    if(!(dyn->n.xmm_used&(1<<a)))
+        dyn->n.xmm_unneeded |= 1<<a;
     dyn->n.xmm_used |= 1<<a;
-    dyn->n.xmm_unneeded |= 1<<a;
     dyn->n.ssecache[a].reg = fpu_get_reg_xmm(dyn, NEON_CACHE_XMMW, a);
     dyn->n.ssecache[a].write = 1; // it will be write...
     return dyn->n.ssecache[a].reg;
@@ -1552,10 +1682,13 @@ int sse_get_reg_empty(dynarec_arm_t* dyn, int ninst, int s1, int a)
 void sse_forget_reg(dynarec_arm_t* dyn, int ninst, int a)
 {
     dyn->n.xmm_used |= 1<<a;
-    if(dyn->n.ssecache[a].v==-1)
-        return;
-    if(dyn->n.neoncache[dyn->n.ssecache[a].reg].t == NEON_CACHE_XMMW) {
-        VSTR128_U12(dyn->n.ssecache[a].reg, xEmu, offsetof(x64emu_t, xmm[a]));
+    dyn->n.ymm_used |= 1<<a;
+    if(dyn->n.ssecache[a].v!=-1) {
+        if(dyn->n.neoncache[dyn->n.ssecache[a].reg].t == NEON_CACHE_XMMW) {
+            VSTR128_U12(dyn->n.ssecache[a].reg, xEmu, offsetof(x64emu_t, xmm[a]));
+        }
+        fpu_free_reg(dyn, dyn->n.ssecache[a].reg);
+        dyn->n.ssecache[a].v = -1;
     }
     // YMM part too
     if(is_avx_zero_unset(dyn, ninst, a)) {
@@ -1573,9 +1706,6 @@ void sse_forget_reg(dynarec_arm_t* dyn, int ninst, int a)
             fpu_free_reg(dyn, i);
 
     }
-    fpu_free_reg(dyn, dyn->n.ssecache[a].reg);
-    dyn->n.ssecache[a].v = -1;
-    return;
 }
 // purge the SSE cache for XMM0..XMM7 (to use before function native call)
 void sse_purge07cache(dynarec_arm_t* dyn, int ninst, int s1)
@@ -2002,7 +2132,10 @@ static void loadCache(dynarec_arm_t* dyn, int ninst, int stack_cnt, int s1, int 
                 MESSAGE(LOG_DUMP, "\t  - ignoring unneeded %s\n", getCacheName(t, n));
             } else {
                 MESSAGE(LOG_DUMP, "\t  - Loading %s\n", getCacheName(t, n));
-                VLDR128_U12(i, xEmu, offsetof(x64emu_t, ymm[n]));
+                if(is_avx_zero_unset(dyn, ninst, n))
+                    VEORQ(i, i, i);
+                else
+                    VLDR128_U12(i, xEmu, offsetof(x64emu_t, ymm[n]));
             }
             break;
         case NEON_CACHE_MM:
@@ -2122,11 +2255,13 @@ static void fpuCacheTransform(dynarec_arm_t* dyn, int ninst, int s1, int s2, int
     MESSAGE(LOG_DUMP, "\tFPU Cache Transform ---- ninst=%d -> %d\n", ninst, i2);
     uint32_t unneeded = dyn->insts[i2].n.xmm_unneeded | (dyn->insts[i2].n.ymm_unneeded<<16);
     if((!i2) || (dyn->insts[i2].x64.barrier&BARRIER_FLOAT)) {
+        if(dyn->insts[i2].preload_host_call)
+            unneeded &= ~dyn->insts[i2].preload_xmmymm;
         int need_purge = 0;
         if(dyn->n.stack_next)
             need_purge = 1;
         for(int i=0; i<32 && !need_purge; ++i)
-            if(dyn->n.neoncache[i].v) 
+            if(dyn->n.neoncache[i].v)
                 need_purge = 1;
         if(dyn->ymm_zero)
             need_purge = 1;
@@ -2137,7 +2272,7 @@ static void fpuCacheTransform(dynarec_arm_t* dyn, int ninst, int s1, int s2, int
         return;
     }
     neoncache_t cache_i2 = dyn->insts[i2].n;
-    neoncacheUnwind(&cache_i2);
+    neoncacheUnwind(&cache_i2, dyn->insts[i2].preload_xmmymm);
     uint8_t cache_i2_st, cache_i2_mm;
     uint16_t cache_i2_xmm, cache_i2_ymm;
     buildCacheMasks(&cache_i2, &cache_i2_st, &cache_i2_mm, &cache_i2_xmm, &cache_i2_ymm);
@@ -2265,9 +2400,9 @@ static void fpuCacheTransform(dynarec_arm_t* dyn, int ninst, int s1, int s2, int
             }
         }
     }
-    if(stack_cnt != cache_i2.stack) {
-        MESSAGE(LOG_DUMP, "\t    - adjust stack count %d -> %d -\n", stack_cnt, cache_i2.stack);
-        int a = stack_cnt - cache_i2.stack;
+    if(stack_cnt != cache_i2.stack || dyn->n.x87stack != cache_i2.x87stack) {
+        MESSAGE(LOG_DUMP, "\t    - adjust stack count %d -> %d / pending %d -> %d -\n", stack_cnt, cache_i2.stack, dyn->n.x87stack, cache_i2.x87stack);
+        int a = dyn->n.x87stack - cache_i2.x87stack;
         // Add x87stack to emu fpu_stack
         LDRw_U12(s3, xEmu, offsetof(x64emu_t, fpu_stack));
         if(a>0) {
@@ -2307,7 +2442,7 @@ static void flagsCacheTransform(dynarec_arm_t* dyn, int ninst)
         return;
     if(dyn->insts[ninst].f_exit==dyn->insts[jmp].f_entry)  // flags will be fully known, nothing we can do more
         return;
-    if(dyn->insts[jmp].df_notneeded)
+    if(dyn->insts[jmp].df_notneeded && !(dyn->insts[jmp].f_entry == status_none && dyn->insts[ninst].f_exit != status_none))
         return;
     MESSAGE(LOG_DUMP, "\tFlags fetch ---- ninst=%d -> %d\n", ninst, jmp);
     int go_fetch = 0;
@@ -2329,7 +2464,7 @@ static void flagsCacheTransform(dynarec_arm_t* dyn, int ninst)
                 go_fetch = 1;
             break;
         case status_none:
-            if(dyn->insts[ninst].f_exit==status_none_pending) {
+            if(dyn->insts[ninst].f_exit==status_none_pending || dyn->insts[jmp].df_notneeded) {
                 FORCE_DFNONE();
             } else
                 go_fetch = 1;
@@ -2341,12 +2476,25 @@ static void flagsCacheTransform(dynarec_arm_t* dyn, int ninst)
             j64 = (GETMARKF2)-(dyn->native_size);
             CBZw(x1, j64);
         }
-        if(dyn->insts[ninst].need_nat_flags)
+        if(dyn->insts[ninst].need_nat_flags) {
+#ifdef BOX64EC
+            // updateflags uses x1 to x5 and x6 is guest R9: NZCV goes through the emu
+            MRS_nzcv(x1);
+            STRx_U12(x1, xEmu, offsetof(x64emu_t, scratch[0]));
+#else
             MRS_nzcv(x6);
+#endif
+        }
         TABLE64C(x1, const_updateflags_arm64);
         BLR(x1);
-        if(dyn->insts[ninst].need_nat_flags)
+        if(dyn->insts[ninst].need_nat_flags) {
+#ifdef BOX64EC
+            LDRx_U12(x1, xEmu, offsetof(x64emu_t, scratch[0]));
+            MSR_nzcv(x1);
+#else
             MSR_nzcv(x6);
+#endif
+        }
         MARKF2;
     }
     MESSAGE(LOG_DUMP, "\t---- Flags fetch\n");
@@ -2362,8 +2510,8 @@ static void nativeFlagsTransform(dynarec_arm_t* dyn, int ninst, int s1, int s2)
     uint8_t nc_before = dyn->insts[ninst].normal_carry;
     if(dyn->insts[ninst].invert_carry)
         nc_before = 0;
-    uint8_t flags_after = dyn->insts[jmp].need_nat_flags;
-    uint8_t nc_after = dyn->insts[jmp].normal_carry;
+    uint8_t flags_after = dyn->insts[jmp].nat_flags_in;
+    uint8_t nc_after = dyn->insts[jmp].normal_carry_in;
     if(dyn->insts[jmp].nat_flags_op==NAT_FLAG_OP_TOUCH) {
         flags_after = dyn->insts[jmp].before_nat_flags;
         nc_after = dyn->insts[jmp].normal_carry_before;
@@ -2618,7 +2766,7 @@ void fpu_reset_cache(dynarec_arm_t* dyn, int ninst, int reset_n)
     // for STEP 2 & 3, just need to refresh with current, and undo the changes (push & swap)
     dyn->n = dyn->insts[ninst].n;
     dyn->ymm_zero = dyn->insts[ninst].ymm0_in;
-    neoncacheUnwind(&dyn->n);
+    neoncacheUnwind(&dyn->n, dyn->insts[ninst].preload_xmmymm);
     #else
     dyn->n = dyn->insts[reset_n].n;
     dyn->ymm_zero = dyn->insts[reset_n].ymm0_out;
@@ -2764,7 +2912,7 @@ int fpu_get_reg_ymm(dynarec_arm_t* dyn, int ninst, int t, int ymm, int k1, int k
         if(!dyn->n.fpuused[i+j]) {
             // should a test be done to check if ymm is already in the purge list?
             if(!is_ymm_to_keep(dyn, i+j, k1, k2, k3) && (dyn->n.neoncache[i+j].t==NEON_CACHE_YMMR)) {
-                dyn->n.neoncache[i+j].v = 0;
+                fpu_free_reg(dyn, i+j);
                 int ret = internal_mark_ymm(dyn, t, ymm, i+j);
                 if(ret>=0) return ret;
             }
@@ -2773,7 +2921,7 @@ int fpu_get_reg_ymm(dynarec_arm_t* dyn, int ninst, int t, int ymm, int k1, int k
     i = SCRATCH0;
     for(int j=dyn->n.fpu_scratch; j<8; ++j) {
         if(!is_ymm_to_keep(dyn, i+j, k1, k2, k3) && (dyn->n.neoncache[i+j].t==NEON_CACHE_YMMR)) {
-            dyn->n.neoncache[i+j].v = 0;
+            fpu_free_reg(dyn, i+j);
             int ret = internal_mark_ymm(dyn, t, ymm, i+j);
             if(ret>=0) return ret;
         }
@@ -2785,7 +2933,7 @@ int fpu_get_reg_ymm(dynarec_arm_t* dyn, int ninst, int t, int ymm, int k1, int k
                 // Save the reg and recycle it
                 dyn->n.ymm_used|=(1<<dyn->n.neoncache[i+j].n);
                 VSTR128_U12(i+j, xEmu, offsetof(x64emu_t, ymm[dyn->n.neoncache[i+j].n]));
-                dyn->n.neoncache[i+j].v = 0;
+                fpu_free_reg(dyn, i+j);
                 int ret = internal_mark_ymm(dyn, t, ymm, i+j);
                 if(ret>=0) return ret;
             }
@@ -2798,7 +2946,7 @@ int fpu_get_reg_ymm(dynarec_arm_t* dyn, int ninst, int t, int ymm, int k1, int k
             if((dyn->n.neoncache[i+j].t==NEON_CACHE_YMMW) && !is_ymm_to_keep(dyn, i+j, k1, k2, k3)) {
                 dyn->n.ymm_used|=(1<<dyn->n.neoncache[i+j].n);
                 VSTR128_U12(i+j, xEmu, offsetof(x64emu_t, ymm[dyn->n.neoncache[i+j].n]));
-                dyn->n.neoncache[i+j].v = 0;
+                fpu_free_reg(dyn, i+j);
                 int ret = internal_mark_ymm(dyn, t, ymm, i+j);
                 if(ret>=0) return ret;
             }
@@ -2811,26 +2959,33 @@ int fpu_get_reg_ymm(dynarec_arm_t* dyn, int ninst, int t, int ymm, int k1, int k
 }
 
 // Get an XMM quad reg and preload it (or do nothing if not possible)
-static int xmm_preload_reg(dynarec_arm_t* dyn, int ninst, int last, int xmm)
+static int xmm_preload_reg(dynarec_arm_t* dyn, int ninst, int last, int xmm, int w)
 {
-    dyn->n.ssecache[xmm].reg = fpu_get_reg_xmm(dyn, NEON_CACHE_XMMR, xmm);
+    dyn->n.ssecache[xmm].reg = fpu_get_reg_xmm(dyn, w?NEON_CACHE_XMMW:NEON_CACHE_XMMR, xmm);
     int ret =  dyn->n.ssecache[xmm].reg;
-    dyn->n.ssecache[xmm].write = 0;
+    dyn->n.ssecache[xmm].write = w;
     VLDR128_U12(ret, xEmu, offsetof(x64emu_t, xmm[xmm]));
     return ret;
 }
 
 // Get an YMM quad reg and preload it (or do nothing if not possible)
-static int ymm_preload_reg(dynarec_arm_t* dyn, int ninst, int last, int ymm)
+static int ymm_preload_reg(dynarec_arm_t* dyn, int ninst, int last, int ymm, int w)
 {
     int i = -1;
+    int ymm0 = (dyn->ymm_zero>>ymm)&1;
     // search for when it will be loaded the first time
     for(int ii=0; ii<32 && i==-1; ++ii)
         if(dyn->insts[last].n.neoncache[ii].n==ymm && (dyn->insts[last].n.neoncache[ii].t==NEON_CACHE_YMMR || dyn->insts[last].n.neoncache[ii].t==NEON_CACHE_YMMW))
             i = ii;
     if(i!=-1) {
-        VLDR128_U12(i, xEmu, offsetof(x64emu_t, ymm[ymm]));
-        dyn->n.neoncache[i].t = NEON_CACHE_YMMR;
+        if(ymm0) {
+            VEORQ(i, i, i);
+            if(!w) // write back the Ymm0 if needed
+                VSTR128_U12(i, xEmu, offsetof(x64emu_t, ymm[ymm]));
+            dyn->ymm_zero&=~(1<<ymm);
+        } else
+            VLDR128_U12(i, xEmu, offsetof(x64emu_t, ymm[ymm]));
+        dyn->n.neoncache[i].t = w?NEON_CACHE_YMMW:NEON_CACHE_YMMR;
         dyn->n.neoncache[i].n = ymm;
     }
     return i;
@@ -2842,14 +2997,15 @@ void doPreload(dynarec_arm_t* dyn, int ninst)
     uint32_t preload = dyn->insts[ninst].preload_xmmymm;
     int from = dyn->insts[ninst].preload_from;
     if(!preload) return;
+    uint32_t preloadw = dyn->insts[ninst].preloadw_xmmymm;
     // preload XMM
-    MESSAGE(LOG_INFO, "Preload XMM/YMM -------- %x\n", preload);
+    MESSAGE(LOG_INFO, "Preload XMM/YMM -------- %x(%x)\n", preload, preloadw);
     for(int i=0; i<16; ++i) {
         if(preload&(1<<i)) {
-            xmm_preload_reg(dyn, n, from, i);
+            xmm_preload_reg(dyn, n, from, i, (preloadw>>i)&1);
         }
         if(preload&(1<<(16+i))) {
-            ymm_preload_reg(dyn, n, from, i);
+            ymm_preload_reg(dyn, n, from, i, (preloadw>>(i+16))&1);
         }
     }
     MESSAGE(LOG_INFO, "-------- Preload XMM/YMM\n");
@@ -2894,73 +3050,377 @@ void doLeaveBlock(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3)
     MESSAGE(LOG_INFO, "-------- doLeave\n");
 }
 
+void emit_aes_mixcolumns_neon(dynarec_arm_t* dyn, int ninst, int dest, int src, int inverse, const int scratch[4])
+{
+    int product = scratch[0];
+    int polynomial = scratch[1];
+    int column = scratch[2];
+    int adjacent = scratch[3];
+
+    MOVIQ_8(polynomial, 0x1b);
+    if (inverse) {
+        VREV32Q_16(product, src);
+        VEORQ(product, product, src);
+        for (int power = 0; power < 2; ++power) {
+            VSSHRQ_8(column, product, 7);
+            VANDQ(column, column, polynomial);
+            VADDQ_8(product, product, product);
+            VEORQ(product, product, column);
+        }
+        VEORQ(product, product, src);
+        src = product;
+    }
+    VSHRQ_32(adjacent, src, 8);
+    VSLIQ_32(adjacent, src, 24);
+    VEORQ(adjacent, adjacent, src);
+    VREV32Q_16(column, adjacent);
+    VEORQ(column, column, src);
+    VEORQ(column, column, adjacent);
+    VSSHRQ_8(product, adjacent, 7);
+    VANDQ(product, product, polynomial);
+    VADDQ_8(adjacent, adjacent, adjacent);
+    VEORQ(adjacent, adjacent, product);
+    VEORQ(dest, column, adjacent);
+}
+
+static void emit_aes_substitute_neon(dynarec_arm_t* dyn, int ninst, int dest, int src, arm64_consts_t shuffle, int inverse, const int scratch[6])
+{
+    int table = scratch[0];
+    int indices = scratch[4];
+    int stride = scratch[5];
+
+    TABLE64C(x1, shuffle);
+    VLDR128_U12(stride, x1, 0);
+    VTBLQ1_8(indices, src, stride);
+    TABLE64C(x1, inverse ? const_aes_invsubbytes : const_aes_subbytes);
+    MOVIQ_8(stride, 64);
+    VLDP128_I7(table, table + 1, x1, 0);
+    VLDP128_I7(table + 2, table + 3, x1, 32);
+    VTBLQ4_8(dest, table, indices);
+    for (int offset = 64; offset < 256; offset += 64) {
+        VSUBQ_8(indices, indices, stride);
+        VLDP128_I7(table, table + 1, x1, offset);
+        VLDP128_I7(table + 2, table + 3, x1, offset + 32);
+        VTBXQ4_8(dest, table, indices);
+    }
+}
+
+void emit_aes_round(dynarec_arm_t* dyn, int ninst, int dest, int state, int key, int inverse, int final_round, const int scratch[7])
+{
+    if (cpuext.aes) {
+        int round = scratch[0];
+        VEORQ(round, state, key);
+        if (inverse) {
+            AESD(round, key);
+            if (!final_round) AESIMC(round, round);
+        } else {
+            AESE(round, key);
+            if (!final_round) AESMC(round, round);
+        }
+        VEORQ(dest, round, key);
+        return;
+    }
+
+    int substituted = scratch[6];
+    emit_aes_substitute_neon(dyn, ninst, substituted, state,
+                            inverse ? const_aes_invshiftrows : const_aes_shiftrows, inverse, scratch);
+    if (!final_round) emit_aes_mixcolumns_neon(dyn, ninst, substituted, substituted, inverse, scratch);
+    VEORQ(dest, substituted, key);
+}
+
+void emit_aes_keygenassist(dynarec_arm_t* dyn, int ninst, int dest, int src, uint8_t round_constant)
+{
+    int constant;
+    if (cpuext.aes) {
+        constant = fpu_get_scratch(dyn, ninst);
+        int shuffle = fpu_get_scratch(dyn, ninst);
+        TABLE64C(x2, const_aeskeygen_shuffle);
+        VLDR128_U12(shuffle, x2, 0);
+        VEORQ(constant, constant, constant);
+        if (dest != src) VMOVQ(dest, src);
+        AESE(dest, constant);
+        VTBLQ1_8(dest, dest, shuffle);
+    } else {
+        int scratch[6];
+        for (int index = 0; index < 6; ++index) {
+            scratch[index] = fpu_get_scratch(dyn, ninst);
+        }
+        emit_aes_substitute_neon(dyn, ninst, dest, src, const_aeskeygen_neon_shuffle, 0, scratch);
+        constant = scratch[5];
+    }
+    if (round_constant) {
+        MOVZx_LSL(x2, round_constant, 32);
+        VDUPQD(constant, x2);
+        VEORQ(dest, dest, constant);
+    }
+}
+
+void emit_crc32c_fallback(dynarec_arm_t* dyn, int ninst, int dest, int src, int bytes)
+{
+    if (cpuext.pmull && bytes >= 4) {
+        const int product = fpu_get_scratch(dyn, ninst);
+        const int factors = fpu_get_scratch(dyn, ninst);
+        if (bytes == 8) {
+            MOVw_REG(x4, dest);
+            EORx_REG(x4, x4, src);
+        } else {
+            EORw_REG(x4, dest, src);
+            LSLx_IMM(x4, x4, 32);
+        }
+        TABLE64C(x2, const_crc32c_pmull);
+        VLDR128_U12(factors, x2, 0);
+        FMOVDx(product, x4);
+        PMULL_128(product, product, factors);
+        VEXTQ_8(factors, factors, factors, 8);
+        PMULL_128(product, product, factors);
+        FMOVxD1(dest, product);
+        return;
+    }
+
+    if (bytes == 8) {
+        MOVw_REG(x4, dest);
+        EORx_REG(dest, x4, src);
+    } else {
+        EORw_REG(dest, dest, src);
+    }
+    TABLE64C(x2, const_crc32c_byte_table);
+    for (int byte = 0; byte < bytes; ++byte) {
+        ANDw_mask(x4, dest, 0, 7);
+        LDRw_REG_LSL2(x4, x2, x4);
+        EORx_REG_LSR(dest, x4, dest, 8);
+    }
+}
+
+void emit_pclmul_neon(dynarec_arm_t* dyn, int ninst, int dest, int left, int right, uint8_t select, const int scratch[5])
+{
+    int zero = scratch[0];
+    int coefficients_low = scratch[1];
+    int coefficients_high = scratch[2];
+    int partial = scratch[3];
+    int shifted = scratch[4];
+    int right_byte = (select & 16) ? 8 : 0;
+
+    VEORQ(zero, zero, zero);
+    VDUPQ_8(partial, right, right_byte);
+    if(select & 1) PMULL2(coefficients_low, left, partial);
+    else PMULL(coefficients_low, left, partial);
+
+    for(int byte = 1; byte < 8; ++byte) {
+        VDUPQ_8(partial, right, right_byte + byte);
+        if(select & 1) PMULL2(partial, left, partial);
+        else PMULL(partial, left, partial);
+        VEXTQ_8(shifted, zero, partial, 16 - 2 * byte);
+        VEORQ(coefficients_low, coefficients_low, shifted);
+        if(byte == 1) {
+            VEXTQ_8(coefficients_high, partial, zero, 14);
+        } else {
+            VEXTQ_8(shifted, partial, zero, 16 - 2 * byte);
+            VEORQ(coefficients_high, coefficients_high, shifted);
+        }
+    }
+
+    VUZP1Q_8(partial, coefficients_low, coefficients_high);
+    VUZP2Q_8(shifted, coefficients_low, coefficients_high);
+    VEXTQ_8(shifted, zero, shifted, 15);
+    VEORQ(dest, partial, shifted);
+}
+
+void emit_x87_round_value(dynarec_arm_t* dyn, int ninst, int dest, int src, int single)
+{
+    LDRH_U12(x5, xEmu, offsetof(x64emu_t, cw));
+    UBFXw(x5, x5, 10, 2);
+    CBNZw(x5, 3 * 4);
+    if (single) FRINTRRS(dest, src, 0);
+    else FRINTRRD(dest, src, 0);
+    B(GETMARKF - dyn->native_size);
+    TBNZ(x5, 0, 3 * 4);
+    if (single) FRINTRRS(dest, src, 1);
+    else FRINTRRD(dest, src, 1);
+    B(GETMARKF - dyn->native_size);
+    TBNZ(x5, 1, 3 * 4);
+    if (single) FRINTRRS(dest, src, 2);
+    else FRINTRRD(dest, src, 2);
+    B(GETMARKF - dyn->native_size);
+    if (single) FRINTZS(dest, src);
+    else FRINTZD(dest, src);
+    MARKF;
+}
+
+int emit_x87_integer_store_value(dynarec_arm_t* dyn, int ninst, int src, int bits, int single, int truncate)
+{
+    const int result = fpu_get_scratch(dyn, ninst);
+    if (cpuext.frintts && bits == 64) {
+        if (truncate) {
+            FRINT64ZD(result, src);
+        } else if (BOX64ENV(sse_flushto0)) {
+            FRINT64XD(result, src);
+        } else {
+            emit_x87_round_value(dyn, ninst, result, src, single);
+            FRINT64ZD(result, result);
+        }
+        VFCVTZSd(result, result);
+        return result;
+    }
+
+    if (BOX64ENV(sse_flushto0)) {
+        MRS_fpsr(x5);
+        BFCw(x5, FPSR_IOC, 1);
+        if (bits != 64) {
+            BFCw(x5, FPSR_QC, 1);
+        }
+        MSR_fpsr(x5);
+    }
+    if (!truncate) {
+        if (BOX64ENV(sse_flushto0)) {
+            if (single) FRINTXS(result, src);
+            else FRINTXD(result, src);
+        } else {
+            emit_x87_round_value(dyn, ninst, result, src, single);
+        }
+        src = result;
+    } else if (bits != 16) {
+        FRINTZD(result, src);
+        src = result;
+    }
+
+    const int below_limit = fpu_get_scratch(dyn, ninst);
+    const int indefinite = fpu_get_scratch(dyn, ninst);
+    if (single) {
+        MOVIQ_32_lsl(below_limit, 0x47, 3);
+        FCMGTS(below_limit, below_limit, src);
+        VFCVTZSs(result, src);
+    } else {
+        MOV64x(x5, (uint64_t)(1023 + bits - 1) << 52);
+        FMOVDx(below_limit, x5);
+        FCMGTD(below_limit, below_limit, src);
+        VFCVTZSd(result, src);
+        if (bits != 64) {
+            SQXTN_S_D(result, result);
+        }
+    }
+    if (bits == 16) {
+        SQXTN_H_S(result, result);
+        MOVIQ_16(indefinite, 0x80, 1);
+    } else if (bits == 32) {
+        MOVIQ_32_lsl(indefinite, 0x80, 3);
+    } else {
+        MOV64x(x5, 0x8000000000000000ULL);
+        FMOVDx(indefinite, x5);
+    }
+    VBIFQ(result, indefinite, below_limit);
+    return result;
+}
+
+void emit_scalar_fp_to_int(dynarec_arm_t* dyn, int ninst, rex_t rex, int dest, int src, int is_double, int truncate)
+{
+    int strict = !BOX64ENV(dynarec_fastround);
+    if(strict && cpuext.frintts) {
+        int rounded = fpu_get_scratch(dyn, ninst);
+        if(is_double) {
+            if(rex.w) {
+                if(truncate) FRINT64ZD(rounded, src);
+                else FRINT64XD(rounded, src);
+            } else {
+                if(truncate) FRINT32ZD(rounded, src);
+                else FRINT32XD(rounded, src);
+            }
+        } else {
+            if(rex.w) {
+                if(truncate) FRINT64ZS(rounded, src);
+                else FRINT64XS(rounded, src);
+            } else {
+                if(truncate) FRINT32ZS(rounded, src);
+                else FRINT32XS(rounded, src);
+            }
+        }
+        src = rounded;
+    } else {
+        if(!truncate) {
+            int rounded = fpu_get_scratch(dyn, ninst);
+            if(is_double) FRINTID(rounded, src);
+            else FRINTIS(rounded, src);
+            src = rounded;
+        }
+        if(strict) {
+            int below_limit = fpu_get_scratch(dyn, ninst);
+            int negative_infinity = fpu_get_scratch(dyn, ninst);
+            if(is_double) {
+                MOV64x(x4, rex.w ? 0x43e0000000000000ULL : 0x41e0000000000000ULL);
+                FMOVDx(below_limit, x4);
+                MOV64x(x4, 0xfff0000000000000ULL);
+                FMOVDx(negative_infinity, x4);
+                FCMGTD(below_limit, below_limit, src);
+            } else {
+                MOV32w(x4, rex.w ? 0x5f000000 : 0x4f000000);
+                FMOVSw(below_limit, x4);
+                MOV32w(x4, 0xff800000);
+                FMOVSw(negative_infinity, x4);
+                FCMGTS(below_limit, below_limit, src);
+            }
+            VBSLQ(below_limit, src, negative_infinity);
+            src = below_limit;
+        }
+    }
+    if(is_double) FCVTZSxwD(dest, src);
+    else FCVTZSxwS(dest, src);
+}
+
 void emit_fcomi(dynarec_arm_t* dyn, int ninst, int s1, int s2, int isfloat, int d1, int d2)
 {
+    const int comparison_flags = (1 << F_ZF) | (1 << F_PF) | (1 << F_CF);
+    int cleared = 0;
     IFX(X_OF|X_AF|X_SF) {
-        MOV32w(s2, 0b100011010101);
+        MOV32w(s2, comparison_flags | (1 << F_OF) | (1 << F_AF) | (1 << F_SF));
         BICw_REG(xFlags, xFlags, s2);
+        cleared = 1;
     }
     IFX(X_CF|X_PF|X_ZF) {
-        int nonative = 0;
-        int needCZ = 0;
-        if(isfloat)
-            FCMPS(d1, d2);
-        else
-            FCMPD(d1, d2);
+        int software = 0;
+        int adjust_nzcv = 0;
+        if (isfloat) FCMPS(d1, d2);
+        else FCMPD(d1, d2);
         IFX(X_ZF) {
             IFNATIVE(NF_EQ) {
-                // add ZF if VS is set
-                needCZ = 1;
+                adjust_nzcv = 1;
             } else {
-                nonative = 1;
+                software |= X_ZF;
             }
         }
         IFX(X_CF) {
             IFNATIVE(NF_CF) {
-                // no need to add CF if VS, because it's a reverse carry (so already "un"set)
                 GEN_INVERTED_CARRY();
-                needCZ = 1;
+                adjust_nzcv = 1;
             } else {
-                nonative = 1;
+                software |= X_CF;
             }
         }
         IFX(X_PF) {
-            IFNATIVE(NF_PF_V) {
-            } else {
-                nonative = 1;
+            IFNATIVE(NF_PF_V) {} else {
+                software |= X_PF;
             }
         }
-        if(needCZ) {
-            #if 1
-            // retest is VF is clear, set NZCV to 0101 if VF is set, to match x86 behaviour (also, inversed Carry)
-            // probably faster like that then the conditionnal jump + reading / reseting the flags
-            if(isfloat)
-                FCCMPS(d1, d2, 0b0101, cVC);
-            else
-                FCCMPD(d1, d2, 0b0101, cVC);
-            #else
-            if(cpuext.flagm) {
-                Bcond(cVC, 4+2*4);
-                MOV32w(s1, 0b0100); //new flags
-                RMIF(s1, 0, 0b0110);    // ZC flags only
-            } else {
-                Bcond(cVC, 4+3*4);
-                MRS_nzcv(s1);
-                EORx_mask(s1, s1, 1, 0b100011, 0b000001);  // mask = (1<<NZCV_Z)|(1<<NZCV_C) == 0x60000000
-                MSR_nzcv(s1);
-            }
-            #endif
-        }
-        if(nonative) {
-            MOV32w(s2, 0b01000101);
-            IFX(X_OF|X_AF|X_SF) {} else {BICw_REG(xFlags, xFlags, s2);}
-            CSETw(s1, cMI); /* 1 if less than, 0 else */
-            /*s2 already set */     /* unordered */
+        if (software == X_CF) {
+            CSETw(s1, cLT);
+            BFIw(xFlags, s1, F_CF, 1);
+        } else if (software == X_PF) {
+            CSETw(s1, cVS);
+            BFIw(xFlags, s1, F_PF, 1);
+        } else if (software == X_ZF) {
+            CSETw(s1, cEQ);
+            CSINCw(s1, s1, xZR, cVC);
+            BFIw(xFlags, s1, F_ZF, 1);
+        } else if (software) {
+            MOV32w(s2, comparison_flags);
+            if (!cleared) BICw_REG(xFlags, xFlags, s2);
+            CSETw(s1, cMI);
             CSELw(s1, s2, s1, cVS);
-            MOV32w(s2, 0b01000000); /* zero */
+            MOV32w(s2, 1 << F_ZF);
             CSELw(s1, s2, s1, cEQ);
-            /* greater than leave 0 */
             ORRw_REG(xFlags, xFlags, s1);
+        }
+        if (adjust_nzcv) {
+            if (isfloat) FCCMPS(d1, d2, 0b0101, cVC);
+            else FCCMPD(d1, d2, 0b0101, cVC);
         }
     }
     SET_DFNONE();
@@ -2971,8 +3431,8 @@ void checkCRC(dynarec_arm_t* dyn, int ninst)
     // grab the dynablock address in x5, as this on will not be erased by crc functions
     int delta = -(dyn->native_size + sizeof(void*));
     LDRx_literal(x5, delta);
-    // move away xEMU to X6, should be safe there
-    MOVx_REG(x6, xEmu);
+    // move away xEMU to the stack, x6 is guest R9 on Box64EC
+    STPx_S7_preindex(xEmu, xZR, xSP, -16);
     // prepare and call the crc function
     TABLE64C(x3, cpuext.crc32?const_native_crc32:const_native_x31);
     LDRx_U12(xEmu, x5, offsetof(dynablock_t, x64_addr));
@@ -2980,10 +3440,14 @@ void checkCRC(dynarec_arm_t* dyn, int ninst)
     BLR(x3);
     // done, move away result and restore xEmu
     MOVw_REG(x1, xEmu);
-    MOVx_REG(xEmu, x6);
+    LDPx_S7_postindex(xEmu, xZR, xSP, 16);
     LDRw_U12(x2, x5, offsetof(dynablock_t, hash));
     SUBw_REG(x1, x1, x2);
     CBZw(x1, 4+2*4);
     TABLE64C(x3, const_native_next_invalidate);
     BLR(x3);
+#ifdef BOX64EC
+    // x5 held the dynablock, which is x87pc here
+    NATIVE_RESTORE_X87PC();
+#endif
 }

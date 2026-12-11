@@ -33,6 +33,17 @@ int DetectHostCpuFeatures(void)
         cpuext.rndr = !!((value >> 60) & 0x1);
     }
     size = sizeof(value);
+    if (RegQueryValueExA(key, "CP 4031" /* ID_AA64ISAR1_EL1 */, NULL, NULL, (LPBYTE)&value, &size) == ERROR_SUCCESS) {
+        cpuext.fcma = ((value >> 16) & 0xf) >= 1;
+#ifdef BOX64EC
+        // WowBox64 cannot recover misaligned LRCPC accesses yet
+        // LRCPC, bits[23:20]
+        cpuext.lrcpc = ((value >> 20) & 0xf) >= 1;
+        cpuext.lrcpc2 = ((value >> 20) & 0xf) >= 2;
+        cpuext.lrcpc3 = ((value >> 20) & 0xf) >= 3;
+#endif
+    }
+    size = sizeof(value);
     if (RegQueryValueExA(key, "CP 4039" /* ID_AA64MMFR1_EL1 */, NULL, NULL, (LPBYTE)&value, &size) == ERROR_SUCCESS) {
         // AFP, bits[47:44]
         cpuext.afp = !!((value >> 44) & 0x1);

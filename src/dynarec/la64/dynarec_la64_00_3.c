@@ -346,64 +346,32 @@ uintptr_t dynarec64_00_3(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
             break;
         case 0xC2:
             INST_NAME("RETN");
-            MARK_LEAF_RET();
             if (BOX64DRENV(dynarec_safeflags)) {
                 READFLAGS(X_PEND); // lets play safe here too
             }
             BARRIER(BARRIER_FLOAT);
             u16 = F16;
             if (!rex.is32bits) UP32_READ(xRSP);
-            if (dyn->inline_leaf) {
-                if (dyn->inline_rsp >= 0)
-                    ADDIz(xRSP, xRSP, rex.is32bits ? 4 : 8);
-            } else {
-                POP1z(xRIP);
-            }
+            POP1z(xRIP);
             if (u16 < 2048)
                 ADDIz(xRSP, xRSP, u16);
             else {
                 MOV32w(x1, u16);
                 ADDz(xRSP, xRSP, x1);
             }
-            if (dyn->inline_leaf) {
-                SMEND();
-                CHECK_DFNONE(0);
-                if (ninst + 1 < dyn->size) {
-                    j64 = dyn->inline_native_end - dyn->native_size;
-                    B(j64);
-                }
-                CLEARIP();
-            } else {
-                ret_to_next(dyn, ip, ninst, rex);
-            }
+            ret_to_next(dyn, ip, ninst, rex);
             *need_epilog = 0;
             *ok = 0;
             break;
         case 0xC3:
             INST_NAME("RET");
-            MARK_LEAF_RET();
             if (BOX64DRENV(dynarec_safeflags)) {
                 READFLAGS(X_PEND); // so instead, force the deferred flags, so it's not too slow, and flags are not lost
             }
             BARRIER(BARRIER_FLOAT);
             if (!rex.is32bits) UP32_READ(xRSP);
-            if (dyn->inline_leaf) {
-                if (dyn->inline_rsp >= 0)
-                    ADDIz(xRSP, xRSP, rex.is32bits ? 4 : 8);
-            } else {
-                POP1z(xRIP);
-            }
-            if (dyn->inline_leaf) {
-                SMEND();
-                CHECK_DFNONE(0);
-                if (ninst + 1 < dyn->size) {
-                    j64 = dyn->inline_native_end - dyn->native_size;
-                    B(j64);
-                }
-                CLEARIP();
-            } else {
-                ret_to_next(dyn, ip, ninst, rex);
-            }
+            POP1z(xRIP);
+            ret_to_next(dyn, ip, ninst, rex);
             *need_epilog = 0;
             *ok = 0;
             break;
@@ -517,7 +485,6 @@ uintptr_t dynarec64_00_3(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
             break;
         case 0xC8:
             INST_NAME("ENTER Iw,Ib");
-            MARK_LEAF_RSP(LEAF_RSP_PUSHPOP);
             u16 = F16;
             u8 = (F8) & 0x1f;
             if (!rex.is32bits) {
@@ -546,7 +513,6 @@ uintptr_t dynarec64_00_3(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
             break;
         case 0xC9:
             INST_NAME("LEAVE");
-            MARK_LEAF_RSP(LEAF_RSP_PUSHPOP);
             MARKREGsz(xRBP);
             MVz(xRSP, xRBP);
             POP1z(xRBP);
@@ -633,7 +599,7 @@ uintptr_t dynarec64_00_3(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                             // return value will be on the stack, so the stack depth needs to be updated
                             x87_purgecache(dyn, ninst, 0, x3, x1, x4);
                         if ((BOX64ENV(log) < 2 && !BOX64ENV(rolling_log)) && tmp) {
-                            call_n(dyn, ninst, (void*)(addr + 8), tmp, nofpu);
+                            call_n(dyn, ninst, (void*)(addr + 8), tmp, nofpu, addr + 16);
                             SMWRITE2();
                             addr += 8 + 8;
                         } else {
@@ -1323,7 +1289,6 @@ uintptr_t dynarec64_00_3(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
         case 0xE8:
             INST_NAME("CALL Id");
             i32 = (rex.is32bits && rex.is66) ? F16S : F32S;
-            MARK_LEAF_CALL();
             if (addr + i32 == 0) {
 #if STEP == 3
                 printf_log(LOG_INFO, "Warning, CALL to 0x0 at %p (%p)\n", (void*)addr, (void*)(addr - 1));
@@ -1382,7 +1347,8 @@ uintptr_t dynarec64_00_3(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                         // return value will be on the stack, so the stack depth needs to be updated
                         x87_purgecache(dyn, ninst, 0, x3, x1, x4);
                     if ((BOX64ENV(log) < 2 && !BOX64ENV(rolling_log)) && dyn->insts[ninst].natcall && tmp) {
-                        call_n(dyn, ninst, (void*)(dyn->insts[ninst].natcall + 2 + 8), tmp, nofpu);
+                        // with nofpu the call's return address was not pushed.
+                        call_n(dyn, ninst, (void*)(dyn->insts[ninst].natcall + 2 + 8), tmp, nofpu, nofpu ? addr : dyn->insts[ninst].natcall + 2 + 8 + 8);
                         if (!nofpu) {
                             SMWRITE2();
                             POP1(xRIP); // pop the return address
@@ -1431,32 +1397,12 @@ uintptr_t dynarec64_00_3(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                     }
                     // regular call
                     BARRIER(BARRIER_FLOAT);
-                    int leaf_call = dyn->insts[ninst].x64.leaf_call &&
-                                    dyn->insts[ninst].x64.leaf_embedded &&
-                                    BOX64DRENV(dynarec_callret) >= 3;
-                    dynarec_la64_t* leaf_embedded = leaf_call ? dynarec_get_leaf_embedded(dyn, ninst) : NULL;
-                    if (!leaf_embedded)
-                        leaf_call = 0;
-                    uintptr_t leaf_target = rex.is32bits ? (uint32_t)(addr + i32) : addr + i32;
-                    MARK_LEAF_CALL_TARGET(leaf_target);
-                    if (!leaf_call || !leaf_embedded->inline_rsp) {
-                        if (dyn->need_reloc) {
-                            TABLE64(x2, addr);
-                        } else {
-                            MOV64x(x2, addr);
-                        }
-                        PUSH1z(x2);
-                    } else if (leaf_embedded->inline_rsp > 0) {
-                        ADDIz(xRSP, xRSP, -leaf_embedded->inline_rsp);
+                    if (dyn->need_reloc) {
+                        TABLE64(x2, addr);
+                    } else {
+                        MOV64x(x2, addr);
                     }
-                    if (leaf_call) {
-                        SET_HASCALLRET();
-                        MESSAGE(LOG_DUMP, "Embedded leaf call:\n");
-                        emit_inline_leaf(dyn, ninst);
-                        MARK3;
-                        CLEARIP();
-                        break;
-                    }
+                    PUSH1z(x2);
                     int can_continue = (addr < (dyn->start + dyn->isize));
                     if (BOX64DRENV(dynarec_callret)) {
                         SET_HASCALLRET();
@@ -1475,7 +1421,7 @@ uintptr_t dynarec64_00_3(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                         *ok = 0;
                         *need_epilog = 0;
                     }
-                    j64 = leaf_target;
+                    j64 = rex.is32bits ? (uint32_t)(addr + i32) : addr + i32;
                     j64 = (uintptr_t)getAlternate((void*)j64);
                     jump_to_next(dyn, j64, 0, ninst, rex.is32bits);
                     CALLRET_RET(can_continue);
@@ -1490,6 +1436,8 @@ uintptr_t dynarec64_00_3(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                             MOV64x(x4, j64);
                         }
                         LD_D(x4, x4, 0);
+                        if (BOX64DRENV(dynarec_callret) >= 3)
+                            doLeaveBlock(dyn, ninst, x5, x6, x7);
                         BR(x4);
                     }
                     CLEARIP();
@@ -1976,6 +1924,7 @@ uintptr_t dynarec64_00_3(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                         MARKREGd(xRAX);
                         MARKREGd(xRDX);
                         SET_DFNONE();
+                        CHECK_DFNONE(1);
                         GETSED(0);
                         if (BOX64ENV(dynarec_div0)) {
                             BNE_MARK3(ed, xZR);
@@ -2147,7 +2096,6 @@ uintptr_t dynarec64_00_3(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                     break;
                 case 2:
                     INST_NAME("CALL Ed");
-                    MARK_LEAF_CALL();
                     PASS2IF ((BOX64DRENV(dynarec_safeflags) > 1) || ((ninst && dyn->insts[ninst - 1].x64.set_flags) || ((ninst > 1) && dyn->insts[ninst - 2].x64.set_flags)), 1) {
                         READFLAGS(X_PEND); // that's suspicious
                     } else {
@@ -2195,12 +2143,13 @@ uintptr_t dynarec64_00_3(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                         if (dyn->need_reloc) AddRelocTable64RetEndBlock(dyn, ninst, addr, STEP);
                         TABLE64_(x4, j64);
                         LD_D(x4, x4, 0);
+                        if (BOX64DRENV(dynarec_callret) >= 3)
+                            doLeaveBlock(dyn, ninst, x5, x6, x7);
                         BR(x4);
                     }
                     CLEARIP();
                     break;
                 case 3: // CALL FAR Ed
-                    MARK_LEAF_CALL();
                     if (MODREG) {
                         DEFAULT;
                     } else {
@@ -2261,6 +2210,8 @@ uintptr_t dynarec64_00_3(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                             if (dyn->need_reloc) AddRelocTable64RetEndBlock(dyn, ninst, addr, STEP);
                             TABLE64_(x4, j64);
                             LD_D(x4, x4, 0);
+                            if (BOX64DRENV(dynarec_callret) >= 3)
+                                doLeaveBlock(dyn, ninst, x5, x6, x7);
                             BR(x4);
                         }
                         CLEARIP();
@@ -2295,7 +2246,6 @@ uintptr_t dynarec64_00_3(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                     break;
                 case 6: // Push Ed
                     INST_NAME("PUSH Ed");
-                    MARK_LEAF_RSP(LEAF_RSP_PUSHPOP);
                     if (!rex.is32bits) UP32_READ(xRSP);
                     GETEDz(0);
                     PUSH1z(ed);

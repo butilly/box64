@@ -2,8 +2,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#define _GNU_SOURCE         /* See feature_test_macros(7) */
 #include <dlfcn.h>
+#include <pthread.h>
 
 #include "wrappedlibs.h"
 
@@ -1136,8 +1136,9 @@ void convert_FT_GlyphSlot_to_64(void* d, void* s)
     dst->outline.points = from_ptrv(src->outline.points);
     dst->outline.n_points = src->outline.n_points;
     for(int i=dst->outline.n_points-1; i>=0; --i) {
-        dst->outline.points[i].y = from_long(((FT_Vector_32_t*)dst->outline.points)[i].y);
-        dst->outline.points[i].x = from_long(((FT_Vector_32_t*)dst->outline.points)[i].x);
+        FT_Vector_32_t v = ((FT_Vector_32_t*)dst->outline.points)[i];
+        dst->outline.points[i].x = from_long(v.x);
+        dst->outline.points[i].y = from_long(v.y);
     }
     dst->outline.n_contours = src->outline.n_contours;
     dst->bitmap_top = src->bitmap_top;
@@ -1394,11 +1395,12 @@ void inplace_FT_FaceRec_enlarge(void* a)
     {
         FT_Bitmap_Size_32_t* src_sizes = (void*)dst->available_sizes;
         for(int i=dst->num_fixed_sizes-1; i>=0; --i) {
-            dst->available_sizes[i].height = src_sizes[i].height;
-            dst->available_sizes[i].width = src_sizes[i].width;
-            dst->available_sizes[i].size = from_long(src_sizes[i].size);
-            dst->available_sizes[i].x_ppem = from_long(src_sizes[i].x_ppem);
-            dst->available_sizes[i].y_ppem = from_long(src_sizes[i].y_ppem);
+            FT_Bitmap_Size_32_t sz = src_sizes[i];
+            dst->available_sizes[i].height = sz.height;
+            dst->available_sizes[i].width = sz.width;
+            dst->available_sizes[i].size = from_long(sz.size);
+            dst->available_sizes[i].x_ppem = from_long(sz.x_ppem);
+            dst->available_sizes[i].y_ppem = from_long(sz.y_ppem);
         }
     }
     dst->style_name = from_ptrv(src->style_name);
@@ -1602,8 +1604,9 @@ void convert_FT_Outline_to_64(void* d, void* s)
     int n = dst->n_points;
     FT_Vector_32_t* vec = (FT_Vector_32_t*)dst->points;
     for(int i=n-1; i>=0; --i) {
-        dst->points[i].x = from_long(vec[i].x);
-        dst->points[i].y = from_long(vec[i].y);
+        FT_Vector_32_t v = vec[i];
+        dst->points[i].x = from_long(v.x);
+        dst->points[i].y = from_long(v.y);
     }
 }
 
@@ -2117,18 +2120,41 @@ static FT_MemoryRec_t* find_FT_MemoryRec_Struct(FT_MemoryRec_t* s)
 
 #undef SUPER
 
-static uintptr_t my_iofunc = 0;
+typedef struct my_FT_Stream_s {
+    FT_StreamRec_t      native;
+    FT_StreamRec_32_t*  guest;
+    uintptr_t           read;
+    uintptr_t           close;
+    void*               native_close;
+} my_FT_Stream_t;
+
+static void sync_FT_Stream_to_32(my_FT_Stream_t* st)
+{
+    convert_FT_StreamRec_to_32(st->guest, &st->native);
+    st->guest->read = to_ptrv((void*)st->read);
+    st->guest->close = to_ptrv((void*)st->close);
+}
+
+static void sync_FT_Stream_to_64(my_FT_Stream_t* st)
+{
+    void* read = st->native.read;
+    void* close = st->native.close;
+    convert_FT_StreamRec_to_64(&st->native, st->guest);
+    st->native.read = read;
+    st->native.close = close;
+}
+
 static unsigned long my_FT_Stream_IoFunc(FT_StreamRec_t* stream, unsigned long offset, unsigned char* buffer, unsigned long count )
 {
-    static FT_StreamRec_32_t stream_s;
-    convert_FT_StreamRec_to_32(&stream_s, stream);
+    my_FT_Stream_t* st = (my_FT_Stream_t*)stream;
     unsigned char* buffer_s = buffer;
-    if((uintptr_t)buffer_s>=0x100000000LL) {
+    if(count && (uintptr_t)buffer_s>=0x100000000LL) {
         buffer_s = malloc(count);
         memcpy(buffer_s, buffer, count);
     }
-    unsigned long ret = (unsigned long)RunFunctionFmt(my_iofunc, "pLpL", &stream_s, offset, buffer_s, count);
-    convert_FT_StreamRec_to_64(stream, &stream_s);
+    sync_FT_Stream_to_32(st);
+    unsigned long ret = (unsigned long)RunFunctionFmt(st->read, "pLpL", st->guest, offset, buffer_s, count);
+    sync_FT_Stream_to_64(st);
     if(buffer_s!=buffer) {
         memcpy(buffer, buffer_s, count);
         free(buffer_s);
@@ -2136,13 +2162,42 @@ static unsigned long my_FT_Stream_IoFunc(FT_StreamRec_t* stream, unsigned long o
     return ret;
 }
 
-static uintptr_t my_closefunc = 0;
 static void my_FT_Stream_CloseFunc(FT_StreamRec_t* stream)
 {
-    static FT_StreamRec_32_t stream_s;
-    convert_FT_StreamRec_to_32(&stream_s, stream);
-    RunFunctionFmt(my_closefunc, "p", &stream_s);
-    convert_FT_StreamRec_to_64(stream, &stream_s);
+    my_FT_Stream_t* st = (my_FT_Stream_t*)stream;
+    if(st->native_close)
+        ((void(*)(FT_StreamRec_t*))st->native_close)(stream);
+    else if(st->close) {
+        sync_FT_Stream_to_32(st);
+        RunFunctionFmt(st->close, "p", st->guest);
+    }
+    actual_free(st);
+}
+
+KHASH_MAP_INIT_INT(live_face, uintptr_t);
+static kh_live_face_t* live_faces = NULL;
+static pthread_mutex_t live_faces_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void add_live_face(void* face, void* library)
+{
+    if(!face) return;
+    pthread_mutex_lock(&live_faces_mutex);
+    if(!live_faces) live_faces = kh_init(live_face);
+    int r;
+    khint_t k = kh_put(live_face, live_faces, to_ptrv(face), &r);
+    kh_value(live_faces, k) = (uintptr_t)library;
+    pthread_mutex_unlock(&live_faces_mutex);
+}
+
+static void del_live_face(void* face)
+{
+    pthread_mutex_lock(&live_faces_mutex);
+    if(live_faces) {
+        khint_t k = kh_get(live_face, live_faces, to_ptrv(face));
+        if(k!=kh_end(live_faces))
+            kh_del(live_face, live_faces, k);
+    }
+    pthread_mutex_unlock(&live_faces_mutex);
 }
 
 EXPORT int my32_FT_Open_Face(x64emu_t* emu, void* library, FT_Open_Args_32_t* args, long face_index, ptr_t* aface)
@@ -2150,20 +2205,11 @@ EXPORT int my32_FT_Open_Face(x64emu_t* emu, void* library, FT_Open_Args_32_t* ar
     (void)emu;
     void* aface_l = NULL;
     FT_Open_Args_t args_l = {0};
-    // keep streams alive and in low memory, as they are living until FT_Face_Done is done. A better way would be to dynamicaly allocate it
-    // and free when done, but needs to detect when stream is actualy allocated on box side...
-    static FT_StreamRec_t streams[16] = {0};
-    static int streams_idx = 0;
-    FT_StreamRec_t *stream = &streams[streams_idx];
-    streams_idx = (streams_idx+1)&15;
     FT_Parameter_t params[50];
     args_l.flags = args->flags;
     args_l.memory_base = from_ptrv(args->memory_base);
     args_l.memory_size = from_long(args->memory_size);
     args_l.pathname = from_ptrv(args->pathname);
-    args_l.stream = args->stream?stream:NULL;
-    if(args->stream)
-        convert_FT_StreamRec_to_64(stream, from_ptrv(args->stream));
     args_l.driver = from_ptrv(args->driver);
     args_l.num_params = args->num_params;
     args_l.params = args->params?params:NULL;
@@ -2171,27 +2217,26 @@ EXPORT int my32_FT_Open_Face(x64emu_t* emu, void* library, FT_Open_Args_32_t* ar
         params[i].tag = from_ulong(((FT_Parameter_32_t*)from_ptrv(args->params))[i].tag);
         params[i].data = from_ptrv(((FT_Parameter_32_t*)from_ptrv(args->params))[i].data);
     }
-    int wrapstream = (args->flags&0x02)?1:0;
-    if(wrapstream) {
-        my_iofunc = (uintptr_t)args_l.stream->read;
-        if(my_iofunc) {
-            args_l.stream->read = GetNativeFnc(my_iofunc);
-            if(!args_l.stream->read)
-                args_l.stream->read = my_FT_Stream_IoFunc;
+    if((args->flags&0x02) && args->stream) {   // FT_OPEN_STREAM
+        // in low memory, as the face (seen by the guest) points to it
+        my_FT_Stream_t* st = actual_calloc(1, sizeof(my_FT_Stream_t));
+        st->guest = from_ptrv(args->stream);
+        convert_FT_StreamRec_to_64(&st->native, st->guest);
+        st->read = (uintptr_t)st->native.read;
+        st->close = (uintptr_t)st->native.close;
+        if(st->read) {
+            st->native.read = GetNativeFnc(st->read);
+            if(!st->native.read)
+                st->native.read = my_FT_Stream_IoFunc;
         }
-        my_closefunc = (uintptr_t)args_l.stream->close;
-        if(my_closefunc) {
-            args_l.stream->close = GetNativeFnc(my_closefunc);
-            if(!args_l.stream->close)
-                args_l.stream->close = my_FT_Stream_CloseFunc;
-        }
+        if(st->close)
+            st->native_close = GetNativeFnc(st->close);
+        st->native.close = my_FT_Stream_CloseFunc;
+        args_l.stream = &st->native;
     }
     int ret = my->FT_Open_Face(library, &args_l, face_index, &aface_l);
-    /*if(wrapstream) {
-        args->stream->read = (void*)my_iofunc;
-        args->stream->close = (void*)my_closefunc;
-    }*/
     *aface = to_ptrv(aface_l);
+    if(!ret) add_live_face(aface_l, library);
     inplace_FT_FaceRec_shrink(aface_l);
     return ret;
 }
@@ -2223,6 +2268,7 @@ EXPORT int my32_FT_New_Face(x64emu_t* emu, void* lib, void* name, long index, pt
     int ret = my->FT_New_Face(lib, name, index, &res);
     if(ret) return ret;
     *face = to_ptrv(res);
+    add_live_face(res, lib);
     inplace_FT_FaceRec_shrink(res);
     return ret;
 }
@@ -2233,6 +2279,7 @@ EXPORT int my32_FT_New_Memory_Face(x64emu_t* emu, void* lib, void* base, long si
     int ret = my->FT_New_Memory_Face(lib, base, size, index, &res);
     if(ret) return ret;
     *face = to_ptrv(res);
+    add_live_face(res, lib);
     inplace_FT_FaceRec_shrink(res);
     return ret;
 }
@@ -2409,8 +2456,31 @@ EXPORT int my32_FT_Done_Face(x64emu_t* emu, void* face)
         --kh_value(face_ref, k);
         if(!kh_value(face_ref, k))
             kh_del(face_ref, face_ref, k);
-    }
+    } else
+        del_live_face(face);
     return ret;
+}
+
+EXPORT int my32_FT_Done_FreeType(x64emu_t* emu, void* library)
+{
+    pthread_mutex_lock(&live_faces_mutex);
+    if(live_faces) {
+        ptr_t face;
+        uintptr_t lib;
+        kh_foreach(live_faces, face, lib,
+            if(lib==(uintptr_t)library) {
+                inplace_FT_FaceRec_enlarge(from_ptrv(face));
+                kh_del(live_face, live_faces, __i);
+                if(face_ref) {
+                    khint_t k = kh_get(face_ref, face_ref, face);
+                    if(k!=kh_end(face_ref))
+                        kh_del(face_ref, face_ref, k);
+                }
+            }
+        );
+    }
+    pthread_mutex_unlock(&live_faces_mutex);
+    return my->FT_Done_FreeType(library);
 }
 
 EXPORT void my32_FT_Set_Transform(x64emu_t* emu, void* face, FT_Matrix_32_t* matrix, FT_Vector_32_t* delta)
@@ -2645,6 +2715,7 @@ EXPORT void my32_FT_Outline_Get_CBox(x64emu_t* emu, FT_Outline_32_t* outline, FT
     FT_BBox_t res = {0};
     convert_FT_Outline_to_64(&outline_l, outline);
     my->FT_Outline_Get_CBox(&outline_l, &res);
+    convert_FT_Outline_to_32(outline, &outline_l);
     bbox->xMin = to_long(res.xMin);
     bbox->yMin = to_long(res.yMin);
     bbox->xMax = to_long(res.xMax);
@@ -2656,7 +2727,8 @@ EXPORT int my32_FT_Outline_Copy(x64emu_t* emu, FT_Outline_32_t* source, FT_Outli
     FT_Outline_t source_l = {0}, target_l = {0};
     convert_FT_Outline_to_64(&source_l, source);
     convert_FT_Outline_to_64(&target_l, target);
-    int ret = my->FT_Outline_Copy(source, target);
+    int ret = my->FT_Outline_Copy(&source_l, &target_l);
+    convert_FT_Outline_to_32(source, &source_l);
     convert_FT_Outline_to_32(target, &target_l);
     return ret;
 }

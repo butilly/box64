@@ -671,8 +671,12 @@ void emit_shl32(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, int s2, int s
     IFX (X_SF) {
         SET_FLAGS_LTZ(s1, F_SF, s3, s4);
     }
+    if (rex.w)
+        UP32_WRITE64(s1);
+    else
+        UP32_WRITE32(s1);
     if (!rex.w) {
-        ZEROUP(s1);
+        ZEROUP_RESULT(s1);
     }
     IFX (X_PEND) {
         SDxw(s1, xEmu, offsetof(x64emu_t, res));
@@ -689,7 +693,6 @@ void emit_shl32(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, int s2, int s
 void emit_shl32c(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, int s3, int s4, int s5)
 {
     if (!c) {
-        if (!rex.w) ZEROUP(s1);
         return;
     }
 
@@ -725,8 +728,12 @@ void emit_shl32c(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, 
     IFX (X_SF) {
         SET_FLAGS_LTZ(s1, F_SF, s3, s4);
     }
+    if (rex.w)
+        UP32_WRITE64(s1);
+    else
+        UP32_WRITE32(s1);
     if (!rex.w) {
-        ZEROUP(s1);
+        ZEROUP_RESULT(s1);
     }
     IFX (X_PEND) {
         SDxw(s1, xEmu, offsetof(x64emu_t, res));
@@ -777,8 +784,12 @@ void emit_shr32(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, int s2, int s
     IFX (X_SF) {
         SET_FLAGS_LTZ(s1, F_SF, s3, s4);
     }
+    if (rex.w)
+        UP32_WRITE64(s1);
+    else
+        UP32_WRITE32(s1);
     if (!rex.w) {
-        ZEROUP(s1);
+        ZEROUP_RESULT(s1);
     }
     IFX (X_PEND) {
         SDxw(s1, xEmu, offsetof(x64emu_t, res));
@@ -835,8 +846,15 @@ void emit_shr32c(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, 
     IFX (X_SF) {
         SET_FLAGS_LTZ(s1, F_SF, s3, s4);
     }
-    if (!rex.w && c == 0) {
-        ZEROUP(s1);
+    if (rex.w)
+        UP32_WRITE64(s1);
+    else
+        UP32_WRITE32(s1);
+    if (!rex.w) {
+        if (c == 0)
+            ZEROUP_RESULT(s1);
+        else
+            UP32_ZERO(s1); // SRLIW with c>0 always clears bit 31
     }
     IFX (X_PEND) {
         SDxw(s1, xEmu, offsetof(x64emu_t, res));
@@ -854,7 +872,6 @@ void emit_shr32c(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, 
 void emit_sar32c(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, int s3, int s4)
 {
     if (!c) {
-        if (!rex.w) ZEROUP(s1);
         return;
     }
 
@@ -893,8 +910,12 @@ void emit_sar32c(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, 
     IFX (X_SF) {
         SET_FLAGS_LTZ(s1, F_SF, s3, s4);
     }
+    if (rex.w)
+        UP32_WRITE64(s1);
+    else
+        UP32_WRITE32(s1);
     if (!rex.w) {
-        ZEROUP(s1);
+        ZEROUP_RESULT(s1);
     }
     IFX (X_PEND) {
         SDxw(s1, xEmu, offsetof(x64emu_t, res));
@@ -935,8 +956,12 @@ void emit_sar32(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, int s2, int s
     IFX (X_SF) {
         SET_FLAGS_LTZ(s1, F_SF, s3, s4);
     }
+    if (rex.w)
+        UP32_WRITE64(s1);
+    else
+        UP32_WRITE32(s1);
     if (!rex.w) {
-        ZEROUP(s1);
+        ZEROUP_RESULT(s1);
     }
     IFX (X_ZF) {
         SET_FLAGS_EQZ(s1, F_ZF, s3);
@@ -952,8 +977,12 @@ void emit_rol32(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, int s2, int s
 {
     int64_t j64;
 
+    if (rex.w)
+        UP32_WRITE64(s1);
+    else
+        UP32_WRITE32(s1);
     if (!rex.w) {
-        ZEROUP(s1);
+        ZEROUP_RESULT(s1);
     }
 
     IFX (X_CF | X_OF) {
@@ -974,7 +1003,7 @@ void emit_rol32(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, int s2, int s
             ROL(s1, s1, s2);
         } else {
             ROLW(s1, s1, s2);
-            ZEROUP(s1);
+            ZEROUP_RESULT(s1);
         }
     } else {
         SLLxw(s3, s1, s2);
@@ -999,8 +1028,12 @@ void emit_ror32(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, int s2, int s
 {
     int64_t j64;
 
+    if (rex.w)
+        UP32_WRITE64(s1);
+    else
+        UP32_WRITE32(s1);
     if (!rex.w) {
-        ZEROUP(s1);
+        ZEROUP_RESULT(s1);
     }
 
     IFX (X_CF) ANDI(xFlags, xFlags, ~(1UL << F_CF));
@@ -1019,7 +1052,7 @@ void emit_ror32(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, int s2, int s
             ROR(s1, s1, s2);
         } else {
             RORW(s1, s1, s2);
-            ZEROUP(s1);
+            ZEROUP_RESULT(s1);
         }
     } else {
         SRLxw(s3, s1, s2);
@@ -1098,7 +1131,7 @@ void emit_ror8c(dynarec_rv64_t* dyn, int ninst, int s1, uint32_t c, int s3, int 
     if (dyn->insts[ninst].nat_flags_fusion) NAT_FLAGS_OPS(s1, xZR, s3, xZR);
 }
 
-// emit ROL8 instruction, from s1, count in s2 (already masked to 0x1f, non-zero), store result in s1 using s3 and s4 as scratch
+// emit ROL8 instruction, from s1, count in s2 (masked to 7), store result in s1 using s3 and s4 as scratch
 void emit_rol8(dynarec_rv64_t* dyn, int ninst, int s1, int s2, int s3, int s4)
 {
     SET_DFNONE();
@@ -1113,10 +1146,9 @@ void emit_rol8(dynarec_rv64_t* dyn, int ninst, int s1, int s2, int s3, int s4)
         OR(xFlags, xFlags, s3);
     }
 
-    ANDI(s4, s2, 7);
-    SLL(s3, s1, s4);
-    SUB(s4, xZR, s4);
-    ADDI(s4, s4, 8);
+    ADDI(s4, xZR, 8);
+    SLL(s3, s1, s2);
+    SUB(s4, s4, s2);
     SRL(s1, s1, s4);
     OR(s1, s1, s3);
     ANDI(s1, s1, 0xff);
@@ -1129,7 +1161,7 @@ void emit_rol8(dynarec_rv64_t* dyn, int ninst, int s1, int s2, int s3, int s4)
     if (dyn->insts[ninst].nat_flags_fusion) NAT_FLAGS_OPS(s1, xZR, s3, xZR);
 }
 
-// emit ROR8 instruction, from s1, count in s2 (already masked to 0x1f, non-zero), store result in s1 using s3 and s4 as scratch
+// emit ROR8 instruction, from s1, count in s2 (masked to 7), store result in s1 using s3 and s4 as scratch
 void emit_ror8(dynarec_rv64_t* dyn, int ninst, int s1, int s2, int s3, int s4)
 {
     SET_DFNONE();
@@ -1143,10 +1175,11 @@ void emit_ror8(dynarec_rv64_t* dyn, int ninst, int s1, int s2, int s3, int s4)
         OR(xFlags, xFlags, s3);
     }
 
-    ANDI(s4, s2, 7);
-    SLLI(s3, s1, 8);
-    OR(s3, s3, s1);
-    SRL(s1, s3, s4);
+    ADDI(s4, xZR, 8);
+    SRL(s3, s1, s2);
+    SUB(s4, s4, s2);
+    SLL(s1, s1, s4);
+    OR(s1, s1, s3);
     ANDI(s1, s1, 0xff);
 
     IFX (X_CF) {
@@ -1369,9 +1402,11 @@ void emit_ror16(dynarec_rv64_t* dyn, int ninst, int s1, int s2, int s3, int s4)
     }
 
     ANDI(s4, s2, 15);
-    SLLI(s3, s1, 16);
-    OR(s3, s3, s1);
-    SRL(s1, s3, s4);
+    SRL(s3, s1, s4);
+    NEG(s4, s4);
+    ADDI(s4, s4, 16);
+    SLL(s1, s1, s4);
+    OR(s1, s1, s3);
     ZEXTH(s1, s1);
 
     IFX (X_CF) {
@@ -1480,7 +1515,12 @@ void emit_rcl32c(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, 
     if (!c) return;
 
     SET_DFNONE();
-    if (!rex.w) ZEROUP(s1);
+    if (rex.w)
+        UP32_WRITE64(s1);
+    else {
+        UP32_WRITE32(s1);
+        if (NEED_ZEROUP32(s1)) ZEROUP_RESULT(s1);
+    }
 
     IFX (X_OF) {
         ANDI(xFlags, xFlags, ~(1UL << F_OF2));
@@ -1509,7 +1549,12 @@ void emit_rcl32c(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, 
         SRLIxw(s5, s1, (rex.w ? 65 : 33) - c);
         OR(s1, s4, s5);
     }
-    if (!rex.w) ZEROUP(s1);
+    if (rex.w)
+        UP32_WRITE64(s1);
+    else {
+        UP32_WRITE32(s1);
+        if (NEED_ZEROUP32(s1)) ZEROUP_RESULT(s1);
+    }
     if (dyn->insts[ninst].nat_flags_fusion) NAT_FLAGS_OPS(s1, xZR, s3, xZR);
 }
 
@@ -1520,7 +1565,12 @@ void emit_rcr32c(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, 
     if (!c) return;
 
     SET_DFNONE();
-    if (!rex.w) ZEROUP(s1);
+    if (rex.w)
+        UP32_WRITE64(s1);
+    else {
+        UP32_WRITE32(s1);
+        if (NEED_ZEROUP32(s1)) ZEROUP_RESULT(s1);
+    }
 
     IFX (X_OF) {
         ANDI(xFlags, xFlags, ~(1UL << F_OF2));
@@ -1549,75 +1599,89 @@ void emit_rcr32c(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, 
         SLLIxw(s5, s1, (rex.w ? 65 : 33) - c);
         OR(s1, s4, s5);
     }
-    if (!rex.w) ZEROUP(s1);
+    if (rex.w)
+        UP32_WRITE64(s1);
+    else {
+        UP32_WRITE32(s1);
+        if (NEED_ZEROUP32(s1)) ZEROUP_RESULT(s1);
+    }
     if (dyn->insts[ninst].nat_flags_fusion) NAT_FLAGS_OPS(s1, xZR, s3, xZR);
 }
 
-// emit RCL32 instruction, from s1, count in s2 (masked to 0x1f, non-zero), store result in s1 using s3, s4 and s5 as scratch
+// emit RCL32/64 instruction, from s1, nonzero masked count in s2, store result in s1 using s3, s4 and s5 as scratch
 void emit_rcl32(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3, int s4, int s5)
 {
-    int64_t j64;
     SET_DFNONE();
-    if (!rex.w) ZEROUP(s1);
+    if (!rex.w) ZEROUP_RESULT(s1);
 
     IFX (X_OF) {
         ANDI(xFlags, xFlags, ~(1UL << F_OF2));
-        SRLIxw(s3, s1, rex.w ? 62 : 30);
+        SRLIxw(s3, s1, (rex.w ? 62 : 30) - F_OF2);
         SRLI(s4, s3, 1);
         XOR(s3, s3, s4);
-        ANDI(s3, s3, 1);
-        SLLI(s3, s3, F_OF2);
+        ANDI(s3, s3, 1 << F_OF2);
         OR(xFlags, xFlags, s3);
     }
 
     ANDI(s3, xFlags, 1 << F_CF);
+    if (rex.w) NEG(s4, s2);
     IFX (X_CF) {
+        const int carry = rex.w ? s5 : s4;
         ANDI(xFlags, xFlags, ~(1UL << F_CF));
-        ADDI(s4, xZR, rex.w ? 64 : 32);
-        SUB(s4, s4, s2);
-        if (cpuext.zbs) {
-            BEXT_(s4, s1, s4);
-        } else {
-            SRL(s4, s1, s4);
-            ANDI(s4, s4, 1);
+        if (!rex.w) {
+            ADDI(s4, xZR, 32);
+            SUB(s4, s4, s2);
         }
+        if (cpuext.zbs) {
+            BEXT_(carry, s1, s4);
+        } else {
+            SRL(carry, s1, s4);
+            ANDI(carry, carry, 1);
+        }
+        OR(xFlags, xFlags, carry);
+    }
+
+    if (rex.w) {
+        ADDSL(s3, s3, s1, 1, s5);
+        ADDI(s5, s2, -1);
+        SRLI(s1, s1, 1);
+        SLL(s3, s3, s5);
+        SRL(s1, s1, s4);
+        OR(s1, s1, s3);
+    } else {
+        SLL(s4, s1, s2);
+        ADDI(s5, s2, -1);
+        SLL(s5, s3, s5);
+        OR(s4, s4, s5);
+        ADDI(s5, xZR, 33);
+        SUB(s5, s5, s2);
+        SRL(s5, s1, s5);
+        OR(s1, s4, s5);
+    }
+    if (rex.w)
+        UP32_WRITE64(s1);
+    else {
+        UP32_WRITE32(s1);
+        if (NEED_ZEROUP32(s1)) ZEROUP_RESULT(s1);
+    }
+    if (dyn->insts[ninst].nat_flags_fusion) NAT_FLAGS_OPS(s1, xZR, s3, xZR);
+}
+
+// emit RCR32/64 instruction, from s1, nonzero masked count in s2, store result in s1 using s3, s4 and s5 as scratch
+void emit_rcr32(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3, int s4, int s5)
+{
+    SET_DFNONE();
+
+    ANDI(s3, xFlags, 1 << F_CF);
+    IFX (X_OF) {
+        SRLIxw(s4, s1, rex.w ? 63 : 31);
+        XOR(s4, s4, xFlags);
+        ANDI(s4, s4, 1);
+        SLLI(s4, s4, F_OF2);
+        ANDI(xFlags, xFlags, ~(1UL << F_OF2));
         OR(xFlags, xFlags, s4);
     }
 
-    SLL(s4, s1, s2);
-    ADDI(s5, s2, -1);
-    SLL(s5, s3, s5);
-    OR(s4, s4, s5);
-    if (rex.w) {
-        ADDI(s5, s2, -1);
-        BEQZ(s5, 4 * 4);
-    }
-    ADDI(s5, xZR, rex.w ? 65 : 33);
-    SUB(s5, s5, s2);
-    SRL(s5, s1, s5);
-    OR(s4, s4, s5);
-    MV(s1, s4);
-    if (!rex.w) ZEROUP(s1);
-    if (dyn->insts[ninst].nat_flags_fusion) NAT_FLAGS_OPS(s1, xZR, s3, xZR);
-}
-
-// emit RCR32 instruction, from s1, count in s2 (masked to 0x1f, non-zero), store result in s1 using s3, s4 and s5 as scratch
-void emit_rcr32(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3, int s4, int s5)
-{
-    int64_t j64;
-    SET_DFNONE();
-    if (!rex.w) ZEROUP(s1);
-
-    IFX (X_OF) {
-        ANDI(xFlags, xFlags, ~(1UL << F_OF2));
-        SRLIxw(s3, s1, rex.w ? 63 : 31);
-        XOR(s3, s3, xFlags);
-        ANDI(s3, s3, 1);
-        SLLI(s3, s3, F_OF2);
-        OR(xFlags, xFlags, s3);
-    }
-
-    ANDI(s3, xFlags, 1 << F_CF);
     IFX (X_CF) {
         ANDI(xFlags, xFlags, ~(1UL << F_CF));
         ADDI(s5, s2, -1);
@@ -1630,21 +1694,24 @@ void emit_rcr32(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, int s2, int s
         OR(xFlags, xFlags, s5);
     }
 
-    SRL(s4, s1, s2);
-    ADDI(s5, xZR, rex.w ? 64 : 32);
-    SUB(s5, s5, s2);
-    SLL(s5, s3, s5);
-    OR(s4, s4, s5);
-    if (rex.w) {
-        ADDI(s5, s2, -1);
-        BEQZ(s5, 4 * 4);
+    if (cpuext.zba) {
+        SHxADD(s3, s1, 1, s3);
+    } else if (cpuext.xtheadba) {
+        TH_ADDSL(s3, s3, s1, 1);
+    } else {
+        SLLI(s4, s1, 1);
+        OR(s3, s4, s3);
     }
-    ADDI(s5, xZR, rex.w ? 65 : 33);
-    SUB(s5, s5, s2);
-    SLL(s5, s1, s5);
-    OR(s4, s4, s5);
-    MV(s1, s4);
-    if (!rex.w) ZEROUP(s1);
+    NEG(s5, s2);
+    SRLxw(s1, s1, s2);
+    SLLxw(s3, s3, s5);
+    OR(s1, s1, s3);
+    if (rex.w)
+        UP32_WRITE64(s1);
+    else {
+        UP32_WRITE32(s1);
+        if (NEED_ZEROUP32(s1)) ZEROUP_RESULT(s1);
+    }
     if (dyn->insts[ninst].nat_flags_fusion) NAT_FLAGS_OPS(s1, xZR, s3, xZR);
 }
 
@@ -1687,7 +1754,6 @@ void emit_rol32c(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, 
 {
     c &= rex.w ? 0x3f : 0x1f;
     if (!c) {
-        if (!rex.w) ZEROUP(s1);
         return;
     }
 
@@ -1714,7 +1780,12 @@ void emit_rol32c(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, 
         OR(s1, s3, s1);
     }
 
-    if (!rex.w) ZEROUP(s1);
+    if (rex.w)
+        UP32_WRITE64(s1);
+    else {
+        UP32_WRITE32(s1);
+        if (NEED_ZEROUP32(s1)) ZEROUP_RESULT(s1);
+    }
 
     IFX (X_CF) {
         ANDI(s4, s1, 1 << F_CF);
@@ -1786,7 +1857,12 @@ void emit_ror32c(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, 
         OR(s1, s3, s1);
     }
 
-    if (!rex.w) ZEROUP(s1);
+    if (rex.w)
+        UP32_WRITE64(s1);
+    else {
+        UP32_WRITE32(s1);
+        if (NEED_ZEROUP32(s1)) ZEROUP_RESULT(s1);
+    }
 
     IFX (X_CF) {
         SRLIxw(s3, s1, rex.w ? 63 : 31);
@@ -1828,8 +1904,12 @@ void emit_shrd32c(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, int s2, uin
     SLLIxw(s1, s2, (rex.w ? 64 : 32) - c);
     OR(s1, s1, s3);
 
+    if (rex.w)
+        UP32_WRITE64(s1);
+    else
+        UP32_WRITE32(s1);
     if (!rex.w) {
-        ZEROUP(s1);
+        ZEROUP_RESULT(s1);
     }
     IFX (X_SF) {
         SRLIxw(s3, s1, rex.w ? 63 : 31);
@@ -1855,7 +1935,9 @@ void emit_shrd16c(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, int s2, uin
     IFX (X_PEND) {
         if (c) {
             MOV64x(s3, c);
-            SH(s3, xEmu, offsetof(x64emu_t, op2));
+            SLLI(s4, s2, 16);
+            OR(s3, s3, s4);
+            SW(s3, xEmu, offsetof(x64emu_t, op2));
         } else
             SH(xZR, xEmu, offsetof(x64emu_t, op2));
         SH(s1, xEmu, offsetof(x64emu_t, op1));
@@ -1946,7 +2028,12 @@ void emit_shld32c(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, int s2, uin
     SRLIxw(s1, s2, (rex.w ? 64 : 32) - c);
     OR(s1, s1, s3);
 
-    if (!rex.w) ZEROUP(s1);
+    if (rex.w)
+        UP32_WRITE64(s1);
+    else {
+        UP32_WRITE32(s1);
+        if (NEED_ZEROUP32(s1)) ZEROUP_RESULT(s1);
+    }
 
     IFX (X_PEND) {
         SDxw(s1, xEmu, offsetof(x64emu_t, res));
@@ -1993,17 +2080,33 @@ void emit_shrd32(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, int s2, int 
         SLLI(s3, s3, F_OF2);
         OR(xFlags, xFlags, s3);
     }
-    ADDI(s4, xZR, (rex.w ? 64 : 32));
-    SUB(s4, s4, s5);
-    SRLxw(s3, s1, s5);
-    SLLxw(s4, s2, s4);
-    OR(s1, s4, s3);
+    if (s1 == s2 && cpuext.zbb) {
+        RORxw(s1, s1, s5);
+    } else if (!rex.w && cpuext.zba && (dyn->insts[ninst].x64.gen_flags & X_CF)) {
+        SLLI(s4, s2, 32);
+        ADDUW(s4, s1, s4);
+        SRL(s1, s4, s5);
+    } else {
+        if (rex.w) {
+            NEG(s4, s5);
+        } else {
+            ADDI(s4, xZR, 32);
+            SUB(s4, s4, s5);
+        }
+        SRLxw(s3, s1, s5);
+        SLLxw(s4, s2, s4);
+        OR(s1, s4, s3);
+    }
 
     IFX (X_PEND) {
         SDxw(s1, xEmu, offsetof(x64emu_t, res));
     }
+    if (rex.w)
+        UP32_WRITE64(s1);
+    else
+        UP32_WRITE32(s1);
     if (!rex.w) {
-        ZEROUP(s1);
+        ZEROUP_RESULT(s1);
     }
     IFX (X_ZF) {
         SET_FLAGS_EQZ(s1, F_ZF, s5);
@@ -2021,6 +2124,7 @@ void emit_shrd32(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, int s2, int 
 void emit_shld32(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, int s2, int s5, int s3, int s4, int s6)
 {
     int64_t j64;
+    int result_zero_extended = 0;
     CLEAR_FLAGS();
     IFX (X_PEND) {
         SDxw(s1, xEmu, offsetof(x64emu_t, op1));
@@ -2030,9 +2134,13 @@ void emit_shld32(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, int s2, int 
         SET_DFNONE();
     }
 
-    MOV32w(s3, (rex.w ? 64 : 32));
-    SUB(s3, s3, s5);
     IFX (X_CF) {
+        if (rex.w) {
+            NEG(s3, s5);
+        } else {
+            ADDI(s3, xZR, 32);
+            SUB(s3, s3, s5);
+        }
         if (cpuext.zbs) {
             BEXT_(s4, s1, s3);
         } else {
@@ -2049,15 +2157,31 @@ void emit_shld32(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, int s2, int 
         SLLI(s6, s6, F_OF2);
         OR(xFlags, xFlags, s6);
     }
-    SLLxw(s4, s1, s5);
-    SRLxw(s3, s2, s3);
-    OR(s1, s3, s4);
+    if (s1 == s2 && cpuext.zbb) {
+        ROLxw(s1, s1, s5);
+    } else if (!rex.w && cpuext.zba) {
+        SLLI(s4, s1, 32);
+        ADDUW(s4, s2, s4);
+        SLL(s4, s4, s5);
+        SRLI(s1, s4, 32);
+        result_zero_extended = 1;
+    } else {
+        if (!(dyn->insts[ninst].x64.gen_flags & X_CF)) NEG(s3, s5);
+        SLLxw(s4, s1, s5);
+        SRLxw(s3, s2, s3);
+        OR(s1, s3, s4);
+    }
 
     IFX (X_PEND) {
         SDxw(s1, xEmu, offsetof(x64emu_t, res));
     }
+    if (rex.w)
+        UP32_WRITE64(s1);
+    else
+        UP32_WRITE32(s1);
     if (!rex.w) {
-        ZEROUP(s1);
+        if (result_zero_extended) UP32_ZERO(s1);
+        else ZEROUP_RESULT(s1);
     }
     IFX (X_ZF) {
         SET_FLAGS_EQZ(s1, F_ZF, s5);
@@ -2079,7 +2203,9 @@ void emit_shld16c(dynarec_rv64_t* dyn, int ninst, rex_t rex, int s1, int s2, uin
     IFX (X_PEND) {
         if (c) {
             MOV64x(s3, c);
-            SH(s3, xEmu, offsetof(x64emu_t, op2));
+            SLLI(s4, s2, 16);
+            OR(s3, s3, s4);
+            SW(s3, xEmu, offsetof(x64emu_t, op2));
         } else
             SH(xZR, xEmu, offsetof(x64emu_t, op2));
         SH(s1, xEmu, offsetof(x64emu_t, op1));
@@ -2147,7 +2273,9 @@ void emit_shld16(dynarec_rv64_t* dyn, int ninst, int s1, int s2, int s3, int s4,
     CLEAR_FLAGS();
     IFX (X_PEND) {
         SH(s1, xEmu, offsetof(x64emu_t, op1));
-        SH(s3, xEmu, offsetof(x64emu_t, op2));
+        SLLI(s5, s2, 16);
+        OR(s5, s5, s3);
+        SW(s5, xEmu, offsetof(x64emu_t, op2));
         SET_DF(s4, d_shld16);
     } else IFXORNAT (X_ALL) {
         SET_DFNONE();
@@ -2209,7 +2337,9 @@ void emit_shrd16(dynarec_rv64_t* dyn, int ninst, int s1, int s2, int s3, int s4,
     CLEAR_FLAGS();
     IFX (X_PEND) {
         SH(s1, xEmu, offsetof(x64emu_t, op1));
-        SH(s3, xEmu, offsetof(x64emu_t, op2));
+        SLLI(s5, s2, 16);
+        OR(s5, s5, s3);
+        SW(s5, xEmu, offsetof(x64emu_t, op2));
         SET_DF(s4, d_shrd16);
     } else IFXORNAT (X_ALL) {
         SET_DFNONE();

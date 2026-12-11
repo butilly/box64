@@ -13,4 +13,9 @@ int emulate(x64emu_t* emu, elfheader_t* elf_header);
 
 int unittest(int argc, const char** argv);
 
+void SetYmmMode(void);
+void addLibPaths(box64context_t* context);
+void LoadLDPath(box64context_t* context);
+void endBox64(void);
+
 #endif // __CORE_H

@@ -156,11 +156,17 @@ typedef struct instruction_arm64_s {
     unsigned            x87_used:1; // no fine tracking, just a global "any reg used"
     unsigned            fpu_used:1; // any xmm/ymm/x87/mmx reg used
     unsigned            fpupurge:1;   // this opcode will purge all fpu regs
+    unsigned            host_call:1;  // this opcode performs a native call
+    unsigned            host_call_clobber:1;  // native call does not preserve cached xmm0-7 (call_n)
+    unsigned            preload_host_call:1;  // preload range contains a host call, needs write-back at merge
+    unsigned            use_lrcpc:1;// use the various lrcpc opcode here instead of regular LD/ST  + memory barrier
+    unsigned            has_lrcpc:1;// set if the opcode has some lrcpc opcode in it
     flagcache_t         f_exit;     // flags status at end of instruction
     neoncache_t         n;          // neoncache at end of instruction (but before poping)
     flagcache_t         f_entry;    // flags status before the instruction begin
     int                 cacheupd;
     uint32_t            preload_xmmymm;
+    uint32_t            preloadw_xmmymm;
     int                 preload_from;
 } instruction_arm64_t;
 
@@ -213,6 +219,7 @@ typedef struct dynarec_arm_s {
     uint8_t             is_file_mapped:1;   // if the memory is a mapped file (probably binary, not a memory)
     void*               gdbjit_block;
     uint32_t            need_x87check;  // needs x87 precision control check if non-null, or 0 if not
+    int                 x87round_active;
     uint32_t            need_dump;     // need to dump the block
     int                 need_reloc; // does the dynablock need relocations
     int                 reloc_size;

@@ -38,6 +38,8 @@ typedef struct kh_mapsymbols_s kh_mapsymbols_t;
 typedef struct library_s library_t;
 typedef struct linkmap_s linkmap_t;
 typedef struct linkmap32_s linkmap32_t;
+typedef struct r_debug_s r_debug_t;
+typedef struct r_debug32_s r_debug32_t;
 typedef struct kh_threadstack_s kh_threadstack_t;
 typedef struct rbtree rbtree_t;
 typedef struct atfork_fnc_s {
@@ -79,6 +81,8 @@ typedef struct needed_libs_s {
     library_t** libs;
     path_collection_t* rpath;
     int         nb_done;
+    char**      nonstaticnames;
+    int         ns_size;
 } needed_libs_t;
 
 void free_neededlib(needed_libs_t* needed);
@@ -88,6 +92,7 @@ void add1_neededlib(needed_libs_t* needed);
 void add1lib_neededlib(needed_libs_t* needed, library_t* lib, const char* name);
 void add1lib_neededlib_name(needed_libs_t* needed, library_t* lib, const char* name);
 void add1libref_neededlib(needed_libs_t* needed, library_t* lib);
+char* add1nsname(needed_libs_t* needed, char* nsname);
 
 typedef struct base_segment_s {
     uintptr_t       base;
@@ -132,6 +137,7 @@ typedef struct box64context_s {
     elfheader_t         **elfs;         // elf headers and memory
     int                 elfcap;
     int                 elfsize;        // number of elf loaded
+    int                 no_main_elf;    // running under libbox64: elfs[0] is reserved and always NULL
 
 
     needed_libs_t       *neededlibs;    // needed libs for main elf
@@ -206,6 +212,8 @@ typedef struct box64context_s {
     library_t           *libx11;
     linkmap_t           *linkmap;
     linkmap32_t         *linkmap32;
+    r_debug_t           *r_debug;       // what the main ELF's DT_DEBUG points to
+    r_debug32_t         *r_debug32;
     void*               sdl1allocrw;    // SDL1 AllocRW/FreeRW function
     void*               sdl1freerw;
     void*               sdl2allocrw;    // SDL2 AllocRW/FreeRW function
@@ -299,6 +307,7 @@ void thread_set_emu(x64emu_t* emu);
 void thread_forget_emu();
 x64emu_t* thread_get_emu_no_create(void);
 x64emu_t* thread_get_emu(void);
+int thread_emu_ready(void);
 
 // relock the muxtex that were unlocked
 void relockMutex(int locks);

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#define _GNU_SOURCE         /* See feature_test_macros(7) */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,6 +43,7 @@
 #include "x64int_private.h"
 #include "syscall_user_dispatch.h"
 #include "cpumask.h"
+#include "custommem.h"
 
 typedef struct x64_sigaction_s x64_sigaction_t;
 typedef struct x64_stack_s x64_stack_t;
@@ -112,9 +112,8 @@ static const scwrap_t syscallwrap[] = {
     //[9] = {__NR_mmap, 6},       // wrapped to track mmap
     //[10] = {__NR_mprotect, 3},  // same
     //[11] = {__NR_munmap, 2},    // same
-    [12] = {__NR_brk, 1},
     //[13] = {__NR_rt_sigaction, 4},   // wrapped to use my_ version
-    [14] = {__NR_rt_sigprocmask, 4},
+    //[14] = {__NR_rt_sigprocmask, 4},  // wrapped so the guest cannot block the signals box64 needs
     [15] = {__NR_rt_sigreturn, 1},
     #ifndef PPC64LE
     [16] = {__NR_ioctl, 3},
@@ -380,15 +379,16 @@ static const scwrap_t syscallwrap[] = {
     // TODO: implement fallback if __NR_statx is not defined
     [332] = {__NR_statx, 5},
     #endif
-    #ifdef __NR_io_uring_setup
-    [425] = {__NR_io_uring_setup, 2},
-    #endif
-    #ifdef __NR_io_uring_enter
-    [426] = {__NR_io_uring_enter, 6},
-    #endif
-    #ifdef __NR_io_uring_register
-    [427] = {__NR_io_uring_register, 4},
-    #endif
+    // io_uring is not tivial to wrap, return ENOSYS so applications fall back to regular syscalls.
+    // #ifdef __NR_io_uring_setup
+    // [425] = {__NR_io_uring_setup, 2},
+    // #endif
+    // #ifdef __NR_io_uring_enter
+    // [426] = {__NR_io_uring_enter, 6},
+    // #endif
+    // #ifdef __NR_io_uring_register
+    // [427] = {__NR_io_uring_register, 4},
+    // #endif
     #ifdef __NR_pidfd_open
     [434] = {__NR_pidfd_open, 2},
     #endif
@@ -431,8 +431,8 @@ typedef struct x86_linux_dirent_s {
 } x86_linux_dirent_t;
 
 typedef struct nat_linux_dirent64_s {
-    ino64_t        d_ino;
-    off64_t        d_off;
+    ino_t          d_ino;
+    off_t          d_off;
     unsigned short d_reclen;
     unsigned char  d_type;
     char           d_name[];
@@ -508,11 +508,21 @@ typedef struct clone_s {
     void* stack2free;
     void* tls;
     int set_tls;
+    int new_vm;
 } clone_t;
+
+void box64_clone_lock_stdio(void);
+void box64_clone_unlock_stdio(void);
+void box64_reset_locks_in_new_process(void);
+void updateGlibcTidCache(void);
 
 static int clone_fn_syscall(void* arg)
 {
     clone_t* args = arg;
+    if(args->new_vm) {
+        box64_reset_locks_in_new_process();
+        updateGlibcTidCache();
+    }
     x64emu_t *emu = args->emu;
     thread_forget_emu();
     thread_set_emu(emu);
@@ -528,6 +538,37 @@ static int clone_fn_syscall(void* arg)
     if(stack2free)
         box_free(stack2free);   // this free the stack, so it will crash very soon!
     _exit(ret);
+}
+
+int is_fork_like_clone(uint64_t flags)
+{
+    const uint64_t allowed = CSIGNAL | CLONE_SETTLS | CLONE_PARENT_SETTID | CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID;
+    return !(flags & ~allowed) && (flags & CSIGNAL) == SIGCHLD;
+}
+
+void log_raw_clone(const char* where, uint64_t flags)
+{
+    if(!(flags & CLONE_THREAD))
+        printf_log(LOG_INFO, "clone(%s): process-creating clone not done with fork(), flags=0x%lx\n", where, (unsigned long)flags);
+}
+
+static long fork_like_clone(x64emu_t* emu, uint64_t flags, uintptr_t stack, int* ptid, int* ctid, void* tls)
+{
+    pid_t pid = fork();
+    if(pid < 0)
+        return -1;
+    if(!pid) {
+        if((flags & CLONE_CHILD_SETTID) && ctid)
+            *ctid = syscall(__NR_gettid);
+        if(flags & CLONE_CHILD_CLEARTID)
+            syscall(__NR_set_tid_address, ctid);
+        if(stack)
+            R_RSP = stack;
+        if(flags & CLONE_SETTLS)
+            SetFSBaseEmu(emu, tls);
+    } else if((flags & CLONE_PARENT_SETTID) && ptid)
+        *ptid = pid;
+    return pid;
 }
 
 void EXPORT x64Syscall(x64emu_t *emu)
@@ -673,6 +714,9 @@ void EXPORT x64Syscall_linux(x64emu_t *emu)
             if(S_RAX==-1)
                 S_RAX = -errno;
             break;
+        case 12:
+            R_RAX = guest_syscall_brk(R_RDI);
+            break;
         case 13: // sys_rt_sigaction
             #if 1
             S_RAX = my_syscall_rt_sigaction(emu, S_EDI, (const x64_sigaction_restorer_t *)R_RSI, (x64_sigaction_restorer_t *)R_RDX, (size_t)R_R10);
@@ -697,6 +741,11 @@ void EXPORT x64Syscall_linux(x64emu_t *emu)
                 }
             }
             #endif
+            if(S_RAX==-1)
+                S_RAX = -errno;
+            break;
+        case 14: // sys_rt_sigprocmask
+            S_RAX = my_syscall_rt_sigprocmask(emu, S_EDI, (void*)R_RSI, (void*)R_RDX, (size_t)R_R10);
             if(S_RAX==-1)
                 S_RAX = -errno;
             break;
@@ -765,7 +814,12 @@ void EXPORT x64Syscall_linux(x64emu_t *emu)
                 S_RAX = my_vfork(emu);
                 if(S_RAX==-1)
                     S_RAX = -errno;
+            } else if(is_fork_like_clone(R_RDI)) {
+                S_RAX = fork_like_clone(emu, R_RDI, R_RSI, (int*)R_RDX, (int*)R_R10, (void*)R_R8);
+                if(S_RAX==-1)
+                    S_RAX = -errno;
             } else {
+                log_raw_clone("syscall", R_RDI);
                 if(R_RSI)
                 {
                     uint64_t flags = R_RDI;
@@ -778,6 +832,7 @@ void EXPORT x64Syscall_linux(x64emu_t *emu)
                     clone_t* args = box_calloc(1, sizeof(clone_t));
                     newemu->regs[_SP].q[0] = sp;  // setup new stack pointer
                     args->emu = newemu;
+                    args->new_vm = !(flags & CLONE_VM);
                     if(flags & CLONE_SETTLS) {
                         args->tls = (void*)R_R8;
                         args->set_tls = 1;
@@ -792,7 +847,10 @@ void EXPORT x64Syscall_linux(x64emu_t *emu)
                         my_context->stack_clone_used = 1;
                     }
                     flags&=~CLONE_SETTLS;   // to be handled differently
+                    int new_vm = args->new_vm;
+                    if(new_vm) box64_clone_lock_stdio();
                     int64_t ret = clone(clone_fn_syscall, (void*)((uintptr_t)mystack+1024*1024), flags, args, R_RDX, NULL, R_R10);
+                    if(new_vm) box64_clone_unlock_stdio();
                     S_RAX = ret;
                 }
                 else
@@ -1030,12 +1088,13 @@ void EXPORT x64Syscall_linux(x64emu_t *emu)
             // need to mask SIGSEGV
             {
                 //TODO: convert the sigset from x64!
-                sigset_t * set = (sigset_t *)R_RSI;
-                if(sigismember(set, SIGSEGV)) {
-                    sigdelset(set, SIGSEGV);
+                sigset_t set;
+                memcpy(&set, (void*)R_RSI, sizeof(set));
+                if(sigismember(&set, SIGSEGV)) {
+                    sigdelset(&set, SIGSEGV);
                     printf_log(LOG_INFO, "Warning, signalfd on SIGSEGV unsupported\n");
                 }
-                S_RAX = signalfd(S_EDI, set, 0);
+                S_RAX = signalfd(S_EDI, &set, 0);
                 if(S_RAX==-1)
                     S_RAX = -errno;
             }
@@ -1140,6 +1199,8 @@ long EXPORT my_syscall(x64emu_t *emu)
             return write(R_ESI, (void*)R_RDX, R_ECX);
         case 2: // sys_open
             return my_open(emu, (char*)R_RSI, of_convert(R_EDX), R_ECX);
+        case 14: // sys_rt_sigprocmask
+            return my_syscall_rt_sigprocmask(emu, S_ESI, (void*)R_RDX, (void*)R_RCX, (size_t)R_R8);
         case 3:  // sys_close
             return close(R_ESI);
         case 4: // sys_stat
@@ -1159,6 +1220,8 @@ long EXPORT my_syscall(x64emu_t *emu)
             return my_mprotect(emu, (void*)R_RSI, R_RDX, S_ECX);
         case 11: // sys_munmap
             return my_munmap(emu, (void*)R_RSI, R_RDX);
+        case 12:
+            return (intptr_t)guest_syscall_brk(R_RSI);
         case 13: // sys_rt_sigaction
             #if 1
             return my_syscall_rt_sigaction(emu, S_ESI, (const x64_sigaction_restorer_t *)R_RDX, (x64_sigaction_restorer_t *)R_RCX, (size_t)R_R8);
@@ -1221,6 +1284,9 @@ long EXPORT my_syscall(x64emu_t *emu)
                 errno = EPERM;
                 return -1;
             }
+            if(is_fork_like_clone(R_RSI))
+                return fork_like_clone(emu, R_RSI, R_RDX, (int*)R_RCX, (int*)R_R8, (void*)R_R9);
+            log_raw_clone("syscall()", R_RSI);
             if(R_RDX)
             {
                 uint64_t flags = R_RSI;
@@ -1250,6 +1316,7 @@ long EXPORT my_syscall(x64emu_t *emu)
                 newemu->regs[_SP].q[0] = sp;  // setup new stack pointer
                 clone_t* args = box_calloc(1, sizeof(clone_t));
                 args->emu = newemu;
+                args->new_vm = !(flags & CLONE_VM);
                 if(flags & CLONE_SETTLS) {
                     args->tls = (void*)R_R9;
                     args->set_tls = 1;
@@ -1265,7 +1332,10 @@ long EXPORT my_syscall(x64emu_t *emu)
                 }
                 // x86_64 raw clone is long clone(unsigned long flags, void *stack, int *parent_tid, int *child_tid, unsigned long tls);
                 flags &= ~CLONE_SETTLS;   // guest TLS is applied to the emulated FS base in clone_fn_syscall
+                int new_vm = args->new_vm;
+                if(new_vm) box64_clone_lock_stdio();
                 long ret = clone(clone_fn_syscall, (void*)((uintptr_t)mystack+1024*1024), flags, args, R_RCX, NULL, R_R8);
+                if(new_vm) box64_clone_unlock_stdio();
                 return ret;
             }
             else
@@ -1421,12 +1491,13 @@ long EXPORT my_syscall(x64emu_t *emu)
             // need to mask SIGSEGV
             {
                 //TODO: convert sigset from x64
-                sigset_t * set = (sigset_t *)R_RDX;
-                if(sigismember(set, SIGSEGV)) {
-                    sigdelset(set, SIGSEGV);
+                sigset_t set;
+                memcpy(&set, (void*)R_RDX, sizeof(set));
+                if(sigismember(&set, SIGSEGV)) {
+                    sigdelset(&set, SIGSEGV);
                     printf_log(LOG_INFO, "Warning, signalfd on SIGSEGV unsupported\n");
                 }
-                return signalfd(S_ESI, set, 0);
+                return signalfd(S_ESI, &set, 0);
             }
             break;
         #ifndef _NR_eventfd

@@ -93,6 +93,7 @@ DWORD WINAPI GetEnvironmentVariableA(LPCSTR name, LPSTR value, DWORD size)
     else {
         ret = 0;
         if (len) RtlUnicodeToMultiByteN(value, size, &ret, valueW, len * sizeof(WCHAR));
+        if (ret < size) value[ret] = 0;
     }
 
     RtlFreeUnicodeString(&nameU);
@@ -217,6 +218,7 @@ static void fillSystemInfo(SYSTEM_INFO* si, const SYSTEM_BASIC_INFORMATION__* ba
 
     switch (cpu_info->ProcessorArchitecture) {
         case PROCESSOR_ARCHITECTURE_ARM64:
+        case PROCESSOR_ARCHITECTURE_AMD64: // what Wine reports to an ARM64EC process
             si->dwProcessorType = 0;
             break;
         default:

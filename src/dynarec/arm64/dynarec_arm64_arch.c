@@ -8,11 +8,17 @@
 #include "dynablock.h"
 #include "x64emu.h"
 #include "emu/x64emu_private.h"
+#include "emu/x87emu_private.h"
 #include "emu/x64run_private.h"
 #include "dynarec/dynablock_private.h"
 #include "dynarec_arm64_arch.h"
 #include "dynarec_arm64_functions.h"
 #include "dynarec_native.h"
+#include "custommem.h"
+#include "khash.h"
+
+KHASH_SET_INIT_INT64(lrcpc)
+static kh_lrcpc_t    *lrcpc = NULL;
 
 //order might be important, so define SUPER for the right one
 #define SUPER() \
@@ -68,6 +74,7 @@ typedef struct arch_arch_s
     SUPER()
     #undef GO
     uint16_t unaligned:1;
+    uint16_t lrcpc:1;
     uint16_t seq:10;    // how many instruction on the same values
 } arch_arch_t;
 
@@ -77,6 +84,7 @@ typedef struct arch_build_s
     SUPER()
     #undef GO
     uint8_t unaligned;
+    uint8_t lrcpc;
     #define GO(A) arch_##A##_t A##_;
     SUPER()
     #undef GO
@@ -88,20 +96,29 @@ static int arch_build(dynarec_arm_t* dyn, int ninst, arch_build_t* arch, int noa
 {
     memset(arch, 0, sizeof(arch_build_t));
     // flags
-    if(((dyn->insts[ninst].f_entry!=status_none && dyn->insts[ninst].f_entry!=status_none_pending)) || dyn->insts[ninst].need_nat_flags || dyn->insts[ninst].before_nat_flags) {
+#ifdef BOX64EC
+    // Box64EC restarts ninst from its start, so record the native flags live at its entry
+    uint8_t flags = dyn->insts[ninst].nat_flags_in;
+    int normal_carry = dyn->insts[ninst].normal_carry_in;
+#else
+    uint8_t flags = dyn->insts[ninst].need_nat_flags | dyn->insts[ninst].before_nat_flags;
+    int normal_carry = dyn->insts[ninst].normal_carry;
+#endif
+    if(((dyn->insts[ninst].f_entry!=status_none && dyn->insts[ninst].f_entry!=status_none_pending)) || flags) {
         arch->flags = 1;
         arch->flags_.defered = (dyn->insts[ninst].f_entry!=status_none && dyn->insts[ninst].f_entry!=status_none_pending);
-        uint8_t flags = dyn->insts[ninst].need_nat_flags | dyn->insts[ninst].before_nat_flags;
-        arch->flags_.vf = flags&NF_VF;
-        arch->flags_.nf = flags&NF_SF;
-        arch->flags_.eq = flags&NF_EQ;
-        arch->flags_.cf = flags&NF_CF;
+        arch->flags_.vf = !!(flags&NF_VF);
+        arch->flags_.nf = !!(flags&NF_SF);
+        arch->flags_.eq = !!(flags&NF_EQ);
+        arch->flags_.cf = !!(flags&NF_CF);
         if(arch->flags_.cf)
-            arch->flags_.inv_cf = !dyn->insts[ninst].normal_carry;
-        arch->flags_.pf_v = flags&NF_PF_V;
+            arch->flags_.inv_cf = !normal_carry;
+        arch->flags_.pf_v = !!(flags&NF_PF_V);
     }
     // opcode can handle unaligned
     arch->unaligned = dyn->insts[ninst].unaligned;
+    // opcode has lrcpc opcode in it
+    arch->lrcpc = dyn->insts[ninst].has_lrcpc;
     if(!noarch) {
         // got through all naoncache to gather regs assignments
         if(dyn->use_x87 || dyn->use_mmx || dyn->use_xmm || dyn->use_ymm) {
@@ -121,11 +138,11 @@ static int arch_build(dynarec_arm_t* dyn, int ninst, arch_build_t* arch, int noa
                             arch->ymm = 1;
                             arch->ymm_.ymm |= 1<<dyn->insts[ninst].n.neoncache[i].n;
                             idx = i;
-                            if(idx>=EMM0 && idx<=EMM0+8)
+                            if(idx>=EMM0 && idx<EMM0+8)
                                 idx-=EMM0;
                             else
                                 idx-=SCRATCH0-8;
-                            arch->ymm_.ymm_pos |= idx<<(dyn->insts[ninst].n.neoncache[i].n*4);
+                            arch->ymm_.ymm_pos |= (uint64_t)idx<<(dyn->insts[ninst].n.neoncache[i].n*4);
                             break;
                         case NEON_CACHE_ST_D:
                             arch->x87 = 1;
@@ -163,7 +180,7 @@ static int arch_build(dynarec_arm_t* dyn, int ninst, arch_build_t* arch, int noa
             arch->x87_.delta = dyn->insts[ninst].n.x87stack;
         }
     }
-    return arch->flags + arch->x87 + arch->mmx + arch->sse + arch->ymm + arch->unaligned;
+    return arch->flags + arch->x87 + arch->mmx + arch->sse + arch->ymm + arch->unaligned + arch->lrcpc;
 }
 
 static int sizeof_arch(arch_arch_t* arch)
@@ -218,6 +235,7 @@ static void build_next(arch_arch_t* arch, arch_build_t* build)
     SUPER()
     #undef GO
     arch->unaligned = build->unaligned;
+    arch->lrcpc = build->lrcpc;
     arch->seq = 0;
     void* p = ((void*)arch)+sizeof(arch_arch_t);
     #define GO(A)                                           \
@@ -268,8 +286,16 @@ void* populate_arch(dynarec_arm_t* dyn, void* p, size_t tot_sz)
 // NZCV V
 #define NZCV_V      28
 
-#ifndef _WIN32 // TODO: Implemented this for Win32
-void adjust_arch(dynablock_t* db, x64emu_t* emu, ucontext_t* p, uintptr_t x64pc)
+#if defined(BOX64EC)
+typedef ARM64_NT_CONTEXT arm_signal_context_t;
+#define PSTATE(p)   ((p)->Cpsr)
+#elif !defined(_WIN32) // TODO: Implemented this for Win32
+typedef ucontext_t arm_signal_context_t;
+#define PSTATE(p)   ((p)->uc_mcontext.pstate)
+#endif
+
+#if defined(BOX64EC) || !defined(_WIN32)
+void adjust_arch(dynablock_t* db, x64emu_t* emu, arm_signal_context_t* p, uintptr_t x64pc)
 {
     if(!db->arch_size || !db->arch)
         return;
@@ -305,32 +331,49 @@ void adjust_arch(dynablock_t* db, x64emu_t* emu, ucontext_t* p, uintptr_t x64pc)
     }
     SUPER()
     #undef GO
+#ifdef BOX64EC
+    // Box64EC restarts ninst from its start: the caches are the state after ninst-1, but the flags must be
+    // the entry state of ninst, which differs from ninst-1's when ninst is a jump target
+    flags = NULL;
+    arch_arch_t* entry = (i > ninst) ? arch : next;
+    if((i > ninst || (uintptr_t)next < (uintptr_t)db->arch + db->arch_size) && entry->flags)
+        flags = (arch_flags_t*)((uintptr_t)entry + sizeof(arch_arch_t));
+    // without a record the flags are in xFlags and the df left in memory is stale
+    if(!flags)
+        emu->df = d_none;
+#endif
     if(flags) {
         dynarec_log_prefix(0, LOG_INFO, " flags[%s-%s%s%s%s] ", flags->defered?"defered":"", flags->nf?"S":"", flags->vf?"O":"", flags->eq?"Z":"", flags->cf?(flags->inv_cf?"C(inv)":"C"):"");
         if(flags->defered) {
             CHECK_FLAGS(emu);
             //return;
+        } else {
+            emu->df = d_none;
         }
         if(flags->nf) {
-            CONDITIONAL_SET_FLAG(p->uc_mcontext.pstate&(1<<NZCV_N), F_SF);
+            CONDITIONAL_SET_FLAG(PSTATE(p)&(1<<NZCV_N), F_SF);
         }
         if(flags->vf) {
-            CONDITIONAL_SET_FLAG(p->uc_mcontext.pstate&(1<<NZCV_V), F_OF);
+            CONDITIONAL_SET_FLAG(PSTATE(p)&(1<<NZCV_V), F_OF);
         }
         if(flags->eq) {
-            CONDITIONAL_SET_FLAG(p->uc_mcontext.pstate&(1<<NZCV_Z), F_ZF);
+            CONDITIONAL_SET_FLAG(PSTATE(p)&(1<<NZCV_Z), F_ZF);
         }
         if(flags->cf) {
             if(flags->inv_cf) {
-                CONDITIONAL_SET_FLAG((p->uc_mcontext.pstate&(1<<NZCV_C))==0, F_CF);
+                CONDITIONAL_SET_FLAG((PSTATE(p)&(1<<NZCV_C))==0, F_CF);
             } else {
-                CONDITIONAL_SET_FLAG(p->uc_mcontext.pstate&(1<<NZCV_C), F_CF);
+                CONDITIONAL_SET_FLAG(PSTATE(p)&(1<<NZCV_C), F_CF);
             }
         }
         if(flags->pf_v) {
-            CONDITIONAL_SET_FLAG(p->uc_mcontext.pstate&(1<<NZCV_V), F_PF);
+            CONDITIONAL_SET_FLAG(PSTATE(p)&(1<<NZCV_V), F_PF);
         }
     }
+#ifdef BOX64EC
+    // the NEON registers are part of the context
+    struct { __uint128_t* vregs; } fpsimd_ec = { (__uint128_t*)p->V }, *fpsimd = &fpsimd_ec;
+#else
     struct fpsimd_context *fpsimd = NULL;
     // find fpsimd struct
     {
@@ -342,6 +385,7 @@ void adjust_arch(dynablock_t* db, x64emu_t* emu, ucontext_t* p, uintptr_t x64pc)
                 ff = (struct _aarch64_ctx*)((uintptr_t)ff + ff->size);
         }
     }
+#endif
     if(sse) {
         dynarec_log_prefix(0, LOG_INFO, " sse[%x (fpsimd=%p)] ", sse->sse, fpsimd);
         for(int i=0; i<16; ++i)
@@ -377,7 +421,17 @@ void adjust_arch(dynablock_t* db, x64emu_t* emu, ucontext_t* p, uintptr_t x64pc)
     }
     if(x87) {
         dynarec_log_prefix(0, LOG_INFO, " x87[%x, pos=%x, type=%x (fpsimd=%p)] ", x87->x87, x87->x87_pos, x87->x87_type, fpsimd);
-        emu->top -= x87->delta;
+        int delta = x87->delta;
+        if(delta) {
+            emu->fpu_stack += delta;
+            emu->top = (emu->top - delta) & 7;
+            if(delta > 0) {
+                emu->fpu_tags = delta >= 8 ? 0 : (uint16_t)(emu->fpu_tags << (2 * delta));
+            } else {
+                uint32_t tags = (uint16_t)emu->fpu_tags | ((uint32_t)TAGS_EMPTY << 16);
+                emu->fpu_tags = delta <= -8 ? TAGS_EMPTY : (uint16_t)(tags >> (-2 * delta));
+            }
+        }
         for(int i=0; i<8; ++i) {
             if(x87->x87&(1<<i)) {
                 int idx = EMM0 + ((x87->x87_pos>>(i*4))&0x0f);
@@ -420,4 +474,54 @@ int arch_unaligned(dynablock_t* db, uintptr_t x64pc)
         next = (arch_arch_t*)((uintptr_t)next + sizeof_arch(arch));
     }
     return arch->unaligned;
+}
+
+int arch_lrcpc(dynablock_t* db, uintptr_t x64pc)
+{
+    if(!db)
+        return 0;
+    if(!db->arch_size || !db->arch)
+        return 0;
+    int ninst = getX64AddressInst(db, x64pc);
+    if(ninst<0) {
+        return 0;
+    }
+    // look for state at ninst
+    arch_arch_t* arch = db->arch;
+    arch_arch_t* next = arch;
+    int i = -1;
+    while(i<ninst) {
+        arch = next;
+        i += 1+arch->seq;
+        next = (arch_arch_t*)((uintptr_t)next + sizeof_arch(arch));
+    }
+    return arch->lrcpc;
+}
+
+void add_lrcpc_address(uintptr_t addr)
+{
+    if(!lrcpc)
+        lrcpc = kh_init(lrcpc);
+    khint_t k;
+    int ret;
+    k = kh_put(lrcpc, lrcpc, addr, &ret);    // just add
+}
+
+int is_addr_lrcpc(uintptr_t addr)
+{
+    if(!lrcpc)
+        return 0;
+    khint_t k = kh_get(lrcpc, lrcpc, addr);
+    return (k==kh_end(lrcpc))?0:1;
+}
+
+int mark_db_lrcpc(dynablock_t* db, uintptr_t x64pc)
+{
+    add_lrcpc_address(x64pc);
+    if(db->to_delete)
+        return 2;   // already marked
+    db->to_delete = 1; // mark block for deletion
+    MarkDynablock(db);      // and mark it as dirty
+if(BOX64ENV(showsegv)) printf_log(LOG_INFO, "Marked db %p as dirty, and address %p as avoid lrcpc\n", db, (void*)x64pc);
+    return 2;   // marked, exit handling...
 }
