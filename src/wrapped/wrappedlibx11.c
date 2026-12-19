@@ -2,7 +2,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#define _GNU_SOURCE         /* See feature_test_macros(7) */
 #include <dlfcn.h>
 
 #include "wrappedlibs.h"
@@ -1779,6 +1778,16 @@ EXPORT int my_XCloseDisplay(x64emu_t* emu, void* dpy)
 {
     int ret = my->XCloseDisplay(dpy);
     if(!ret) unregister_xcb_display(dpy);
+    return ret;
+}
+
+#define XkbGeometryMask (1<<6)
+EXPORT void* my_XkbGetKeyboard(x64emu_t* emu, void* dpy, uint32_t which, uint32_t spec)
+{
+    void* ret = my->XkbGetKeyboard(dpy, which, spec);
+    // Xwayland has no keyboard geometry, so requesting it makes the whole call fail
+    if(!ret && (which&XkbGeometryMask))
+        ret = my->XkbGetKeyboard(dpy, which&~XkbGeometryMask, spec);
     return ret;
 }
 

@@ -40,6 +40,9 @@
 #ifndef FEMIT
 #define FEMIT(A)    EMIT(A)
 #endif
+#ifndef LEMIT
+#define LEMIT(A)    EMIT(A)
+#endif
 #ifndef ENDPREFIX
 #define ENDPREFIX
 #endif
@@ -575,15 +578,31 @@
 #define ALIGNED_ATOMICxw ((fixedaddress && !(fixedaddress&(((1<<(2+rex.w))-1)))) || BOX64ENV(dynarec_aligned_atomics))
 #define ALIGNED_ATOMICH ((fixedaddress && !(fixedaddress&1)) || BOX64ENV(dynarec_aligned_atomics))
 
-// CALL will use x7 for the call address. Return value can be put in ret (unless ret is -1)
+// CALL will use xLR for the call address. Return value can be put in ret (unless ret is -1)
 // R0 will not be pushed/popd if ret is -2
-#define CALL(F, ret) call_c(dyn, ninst, F, x87pc, ret, 1, 0)
-// CALL_ will use x7 for the call address. Return value can be put in ret (unless ret is -1)
+#define CALL(F, ret) call_c(dyn, ninst, F, xLR, ret, 1, 0)
+// CALL_ will use xLR for the call address. Return value can be put in ret (unless ret is -1)
 // R0 will not be pushed/popd if ret is -2
-#define CALL_(F, ret, reg) call_c(dyn, ninst, F, x87pc, ret, 1, reg)
-// CALL_S will use x7 for the call address. Return value can be put in ret (unless ret is -1)
+#define CALL_(F, ret, reg) call_c(dyn, ninst, F, xLR, ret, 1, reg)
+// CALL_S will use xLR for the call address. Return value can be put in ret (unless ret is -1)
 // R0 will not be pushed/popd if ret is -2. Flags are not save/restored
-#define CALL_S(F, ret) call_c(dyn, ninst, F, x87pc, ret, 0, 0)
+#ifdef BOX64EC
+// a privileged instruction traps, so the guest exception gets the native context
+#define CALL_S(F, ret) do {                                                \
+    if ((F) == const_native_priv) UDF(0);                                  \
+    else call_c(dyn, ninst, F, xLR, ret, 0, 0);                            \
+} while (0)
+#else
+#define CALL_S(F, ret) call_c(dyn, ninst, F, xLR, ret, 0, 0)
+#endif
+// Set the MXCSR precision (PE) flag if the IXC flag is set in the given FPSR
+#define emit_mxcsr_raise_precision_fpsr(fpsr, s1)      \
+    do {                                               \
+        TBZ(fpsr, FPSR_IXC, 16);                       \
+        LDRw_U12(s1, xEmu, offsetof(x64emu_t, mxcsr)); \
+        ORRw_mask(s1, s1, 27, 0);   /* 0x20 */         \
+        STRw_U12(s1, xEmu, offsetof(x64emu_t, mxcsr)); \
+    } while (0)
 // CALL_D will use x7 for the call address. Use for function having 1 or 2 double args and returning 1 double
 // All regs are saved, including xmm0-7, will move arg1/arg2 to D0, D1, return D0 to ret (unless any is -1)
 #define CALL_D(F, ret, arg1, arg2, sav1, sav2) call_d(dyn, ninst, F, ret, arg1, arg2, sav1, sav2)
@@ -601,6 +620,26 @@
 #define MARKSEG     dyn->insts[ninst].markseg = dyn->native_size
 #define GETMARKSEG  dyn->insts[ninst].markseg
 #define MARKLOCK    dyn->insts[ninst].marklock = dyn->native_size
+#ifdef BOX64EC
+// x6 is guest R9 and x87pc is x5, so keep the flags in the emu across the retry loop
+#define MARKLOCK_SAVE_FLAGS() do {                                           \
+    STRx_U12(xFlags, xEmu, offsetof(x64emu_t, eflags));                      \
+    MRS_nzcv(x4);                                                            \
+    STRx_U12(x4, xEmu, offsetof(x64emu_t, scratch[0]));                      \
+    MARKLOCK;                                                                \
+    LDRx_U12(xFlags, xEmu, offsetof(x64emu_t, eflags));                      \
+    LDRx_U12(x4, xEmu, offsetof(x64emu_t, scratch[0]));                      \
+    MSR_nzcv(x4);                                                            \
+} while (0)
+#else
+#define MARKLOCK_SAVE_FLAGS() do {                                           \
+    MOVx_REG(x6, xFlags);                                                    \
+    MRS_nzcv(x87pc);                                                         \
+    MARKLOCK;                                                                \
+    MOVx_REG(xFlags, x6);                                                    \
+    MSR_nzcv(x87pc);                                                         \
+} while (0)
+#endif
 #define GETMARKLOCK dyn->insts[ninst].marklock
 
 // Branch to MARK if cond (use j64)
@@ -861,11 +900,22 @@
 #endif
 
 #ifndef X87_ARITH_NAN_END_D
-#define X87_ARITH_NAN_END_D(vres, tmp, tmp2) \
+#define X87_ARITH_NAN_END_D(vres, vb, tmp, tmp2) \
     FCMEQD(tmp2, vres, vres);                \
-    VBIC(tmp, tmp, tmp2);                    \
-    VSHLQ_64(tmp, tmp, 63);                  \
-    VORR(vres, vres, tmp)
+    VBIC(tmp2, tmp, tmp2);                   \
+    VSHLQ_64(tmp2, tmp2, 63);                \
+    VORR(vres, vres, tmp2);                  \
+    VSSHRQ_64(tmp2, vres, 63);               \
+    FCMEQD(tmp, vres, vres);                 \
+    VMVNQ(tmp, tmp);                         \
+    VANDQ(tmp, tmp, tmp2);                   \
+    VSSHRQ_64(tmp2, vb, 63);                 \
+    VMVNQ(tmp2, tmp2);                       \
+    VANDQ(tmp, tmp, tmp2);                   \
+    FCMEQD(tmp2, vb, vb);                    \
+    VMVNQ(tmp2, tmp2);                       \
+    VANDQ(tmp, tmp, tmp2);                   \
+    VBIT(vres, vb, tmp)
 #endif
 
 #ifndef X87_ARITH_NAN_START_S
@@ -875,11 +925,22 @@
 #endif
 
 #ifndef X87_ARITH_NAN_END_S
-#define X87_ARITH_NAN_END_S(vres, tmp, tmp2) \
+#define X87_ARITH_NAN_END_S(vres, vb, tmp, tmp2) \
     FCMEQS(tmp2, vres, vres);                \
-    VBIC(tmp, tmp, tmp2);                    \
-    VSHL_32(tmp, tmp, 31);                   \
-    VORR(vres, vres, tmp)
+    VBIC(tmp2, tmp, tmp2);                   \
+    VSHL_32(tmp2, tmp2, 31);                 \
+    VORR(vres, vres, tmp2);                  \
+    VSSHR_32(tmp2, vres, 31);                \
+    FCMEQS(tmp, vres, vres);                 \
+    VMVNQ(tmp, tmp);                         \
+    VANDQ(tmp, tmp, tmp2);                   \
+    VSSHR_32(tmp2, vb, 31);                  \
+    VMVNQ(tmp2, tmp2);                       \
+    VANDQ(tmp, tmp, tmp2);                   \
+    FCMEQS(tmp2, vb, vb);                    \
+    VMVNQ(tmp2, tmp2);                       \
+    VANDQ(tmp, tmp, tmp2);                   \
+    VBIT(vres, vb, tmp)
 #endif
 
 #define STORE_REG(A)    STRx_U12(x##A, xEmu, offsetof(x64emu_t, regs[_##A]))
@@ -1004,8 +1065,8 @@
 #define READFLAGS(A) \
     if((A)!=X_PEND                                          \
     && (dyn->f==status_unk)) {                              \
-        TABLE64C(x6, const_updateflags_arm64);              \
-        BLR(x6);                                            \
+        TABLE64C(x5, const_updateflags_arm64);              \
+        BLR(x5);                                            \
         dyn->f = status_none;                               \
     } else if((A)==X_ALL) flushNative(dyn, ninst);
 #endif
@@ -1013,8 +1074,8 @@
 #define GRABFLAGS(A) \
     if((A)!=X_PEND                                          \
     && ((dyn->f==status_unk) || (dyn->f==status_set))) {    \
-        TABLE64C(x6, const_updateflags_arm64);              \
-        BLR(x6);                                            \
+        TABLE64C(x5, const_updateflags_arm64);              \
+        BLR(x5);                                            \
         dyn->f = status_none;                               \
     }
 
@@ -1175,6 +1236,7 @@
 #define dynarec64_AVX_F3_0F     STEPNAME(dynarec64_AVX_F3_0F)
 #define dynarec64_AVX_66_0F38   STEPNAME(dynarec64_AVX_66_0F38)
 #define dynarec64_AVX_66_0F3A   STEPNAME(dynarec64_AVX_66_0F3A)
+#define dynarec64_pcmpstr        STEPNAME(dynarec64_pcmpstr)
 #define dynarec64_AVX_F2_0F38   STEPNAME(dynarec64_AVX_F2_0F38)
 #define dynarec64_AVX_F2_0F3A   STEPNAME(dynarec64_AVX_F2_0F3A)
 #define dynarec64_AVX_F3_0F38   STEPNAME(dynarec64_AVX_F3_0F38)
@@ -1295,6 +1357,14 @@
 
 #define emit_pf         STEPNAME(emit_pf)
 #define emit_fcomi      STEPNAME(emit_fcomi)
+#define emit_scalar_fp_to_int STEPNAME(emit_scalar_fp_to_int)
+#define emit_pclmul_neon STEPNAME(emit_pclmul_neon)
+#define emit_aes_mixcolumns_neon STEPNAME(emit_aes_mixcolumns_neon)
+#define emit_aes_round STEPNAME(emit_aes_round)
+#define emit_aes_keygenassist STEPNAME(emit_aes_keygenassist)
+#define emit_crc32c_fallback STEPNAME(emit_crc32c_fallback)
+#define emit_x87_integer_store_value STEPNAME(emit_x87_integer_store_value)
+#define emit_x87_round_value STEPNAME(emit_x87_round_value)
 
 #define x87_do_push         STEPNAME(x87_do_push)
 #define x87_do_push_empty   STEPNAME(x87_do_push_empty)
@@ -1312,7 +1382,8 @@
 #define x87_swapreg     STEPNAME(x87_swapreg)
 #define x87_setround    STEPNAME(x87_setround)
 #define x87_restoreround STEPNAME(x87_restoreround)
-#define sse_setround    STEPNAME(sse_setround)
+#define simd_sync_rounding STEPNAME(simd_sync_rounding)
+#define emit_ldmxcsr STEPNAME(emit_ldmxcsr)
 #define mmx_get_reg     STEPNAME(mmx_get_reg)
 #define mmx_get_reg_empty STEPNAME(mmx_get_reg_empty)
 #define sse_get_reg     STEPNAME(sse_get_reg)
@@ -1363,7 +1434,7 @@ void ret_to_next(dynarec_arm_t* dyn, uintptr_t ip, int ninst, rex_t rex);
 void iret_to_next(dynarec_arm_t* dyn, uintptr_t ip, int ninst, int is32bits, int is64bits);
 void call_c(dynarec_arm_t* dyn, int ninst, arm64_consts_t fnc, int reg, int ret, int saveflags, int save_reg);
 void call_d(dynarec_arm_t* dyn, int ninst, arm64_consts_t fnc, int ret, int arg1, int arg2, int sav1, int sav2);
-void call_n(dynarec_arm_t* dyn, int ninst, void* fnc, int w);
+void call_n(dynarec_arm_t* dyn, int ninst, void* fnc, int w, uintptr_t retaddr);
 void grab_segdata(dynarec_arm_t* dyn, uintptr_t addr, int ninst, int reg, int segment);
 void emit_cmp8(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3, int s4, int s5);
 void emit_cmp16(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3, int s4, int s5);
@@ -1371,12 +1442,12 @@ void emit_cmp32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3
 void emit_cmp8_0(dynarec_arm_t* dyn, int ninst, int s1, int s3, int s4);
 void emit_cmp16_0(dynarec_arm_t* dyn, int ninst, int s1, int s3, int s4);
 void emit_cmp32_0(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s3, int s4);
-void emit_test8(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3, int s4, int s5);
-void emit_test8c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s4, int s5);
-void emit_test16(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3, int s4, int s5);
-void emit_test16c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s4, int s5);
-void emit_test32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3, int s4, int s5);
-void emit_test32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int64_t c, int s3, int s4, int s5);
+void emit_test8(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3, int s4);
+void emit_test8c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s4);
+void emit_test16(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3, int s4);
+void emit_test16c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s4);
+void emit_test32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3, int s4);
+void emit_test32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int64_t c, int s3, int s4);
 void emit_add32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3, int s4);
 void emit_add32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int64_t c, int s3, int s4, int s5);
 void emit_add8(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3, int s4);
@@ -1458,8 +1529,8 @@ void emit_rcl16c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int 
 void emit_rcr16c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s4);
 void emit_rcl32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, int s3, int s4);
 void emit_rcr32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, int s3, int s4);
-void emit_rcl32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3, int s4, int s5);
-void emit_rcr32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3, int s4, int s5);
+void emit_rcl32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3, int s4);
+void emit_rcr32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3, int s4);
 void emit_shrd32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, uint32_t c, int s3, int s4);
 void emit_shld32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, uint32_t c, int s3, int s4);
 void emit_shrd32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s5, int s3, int s4);
@@ -1471,6 +1542,14 @@ void emit_shld16(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s5, int s3, 
 
 void emit_pf(dynarec_arm_t* dyn, int ninst, int s1, int s4);
 void emit_fcomi(dynarec_arm_t* dyn, int ninst, int s1, int s2, int isfloat, int d1, int d2);
+void emit_scalar_fp_to_int(dynarec_arm_t* dyn, int ninst, rex_t rex, int dest, int src, int is_double, int truncate);
+void emit_pclmul_neon(dynarec_arm_t* dyn, int ninst, int dest, int left, int right, uint8_t select, const int scratch[5]);
+void emit_aes_mixcolumns_neon(dynarec_arm_t* dyn, int ninst, int dest, int src, int inverse, const int scratch[4]);
+void emit_aes_round(dynarec_arm_t* dyn, int ninst, int dest, int state, int key, int inverse, int final_round, const int scratch[7]);
+void emit_aes_keygenassist(dynarec_arm_t* dyn, int ninst, int dest, int src, uint8_t round_constant);
+void emit_crc32c_fallback(dynarec_arm_t* dyn, int ninst, int dest, int src, int bytes);
+int emit_x87_integer_store_value(dynarec_arm_t* dyn, int ninst, int src, int bits, int single, int truncate);
+void emit_x87_round_value(dynarec_arm_t* dyn, int ninst, int dest, int src, int single);
 
 // x87 helper
 // cache of the local stack counter, to avoid update at every call, return old internal stack counter
@@ -1505,8 +1584,8 @@ void x87_swapreg(dynarec_arm_t* dyn, int ninst, int s1, int s2, int a, int b);
 int x87_setround(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3);
 // Restore round flag
 void x87_restoreround(dynarec_arm_t* dyn, int ninst, int s1);
-// Set rounding according to mxcsr flags, return reg to restore flags
-int sse_setround(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3);
+void simd_sync_rounding(dynarec_arm_t* dyn, int ninst, int mxcsr, int scratch, int fpcr);
+void emit_ldmxcsr(dynarec_arm_t* dyn, int ninst, int mxcsr);
 // purge ymm_zero mask according to purge_ymm
 void avx_purge_ymm(dynarec_arm_t* dyn, int ninst, uint16_t mask, int s1);
 
@@ -1634,6 +1713,7 @@ uintptr_t dynarec64_AVX_F2_0F(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, 
 uintptr_t dynarec64_AVX_F3_0F(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int ninst, vex_t vex, int* ok, int* need_epilog);
 uintptr_t dynarec64_AVX_66_0F38(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int ninst, vex_t vex, int* ok, int* need_epilog);
 uintptr_t dynarec64_AVX_66_0F3A(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int ninst, vex_t vex, int* ok, int* need_epilog);
+uintptr_t dynarec64_pcmpstr(dynarec_arm_t* dyn, uintptr_t addr, int ninst, rex_t rex, uint8_t opcode, int vex);
 uintptr_t dynarec64_AVX_F2_0F38(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int ninst, vex_t vex, int* ok, int* need_epilog);
 uintptr_t dynarec64_AVX_F2_0F3A(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int ninst, vex_t vex, int* ok, int* need_epilog);
 uintptr_t dynarec64_AVX_F3_0F38(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int ninst, vex_t vex, int* ok, int* need_epilog);

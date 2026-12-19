@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 // __USE_UNIX98 is needed for sttype / gettype definition
 #define __USE_UNIX98
-#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <pthread.h>
@@ -11,6 +10,8 @@
 #include <setjmp.h>
 #include <sys/mman.h>
 #include <dlfcn.h>
+#include <sys/syscall.h>
+#include <linux/futex.h>
 
 #include "os.h"
 #include "debug.h"
@@ -43,7 +44,7 @@
 typedef void (*vFppp_t)(void*, void*, void*);
 typedef void (*vFpi_t)(void*, int);
 typedef int  (*iFv_t)(void);
-typedef int  (*iFLi_t)(unsigned long, int);
+typedef int  (*iFLi_t)(pthread_t, int);
 //starting with glibc 2.34+, those 2 functions are in libc.so as versioned symbol only
 // So use dlsym to get the symbol unversioned, as simple link will not work.
 static vFppp_t real_pthread_cleanup_push_defer = NULL;
@@ -53,8 +54,12 @@ static vFpi_t real_pthread_cleanup_pop_restore = NULL;
 static iFLi_t real_phtread_kill_old = NULL;
 static iFv_t real_pthread_yield = NULL;
 // those function can be used simply
-void _pthread_cleanup_push(void* buffer, void* routine, void* arg); // declare hidden functions
+#ifndef HAVE__PTHREAD_CLEANUP_PUSH
+void _pthread_cleanup_push(void* buffer, void* routine, void* arg);	// declare hidden functions
+#endif
+#ifndef HAVE__PTHREAD_CLEANUP_POP
 void _pthread_cleanup_pop(void* buffer, int exec);
+#endif
 
 typedef struct threadstack_s {
     void*  stack;
@@ -150,11 +155,16 @@ EXPORT int my32_pthread_attr_destroy(x64emu_t* emu, void* attr)
     return ret;
 }
 
-EXPORT int my32_pthread_attr_getstack(x64emu_t* emu, void* attr, void** stackaddr, size_t* stacksize)
+EXPORT int my32_pthread_attr_getstack(x64emu_t* emu, void* attr, ptr_t* stackaddr, ulong_t* stacksize)
 {
-    int ret = pthread_attr_getstack(get_attr(attr), stackaddr, stacksize);
-    if (ret==0)
-        GetStackSize((uintptr_t)attr, stackaddr, stacksize);
+    void* addr = NULL;
+    size_t sz = 0;
+    int ret = pthread_attr_getstack(get_attr(attr), &addr, &sz);
+    if (ret==0) {
+        GetStackSize((uintptr_t)attr, &addr, &sz);
+        *stackaddr = to_ptrv(addr);
+        *stacksize = to_ulong(sz);
+    }
     return ret;
 }
 
@@ -273,7 +283,7 @@ void* my32_prepare_thread(x64emu_t *emu, void* f, void* arg, int ssize, void** p
 {
     int stacksize = (ssize)?ssize:(2*1024*1024);    //default stack size is 2Mo
     //void* stack = malloc(stacksize);
-    void* stack = mmap64(NULL, stacksize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT, -1, 0);
+    void* stack = mmap(NULL, stacksize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT, -1, 0);
     if(stack==MAP_FAILED)
         return NULL;
     emuthread_t *et = (emuthread_t*)box_calloc(1, sizeof(emuthread_t));
@@ -319,35 +329,120 @@ EXPORT void my32___pthread_unregister_cancel(x64emu_t* emu, i386_unwind_buff_t* 
     }
 }
 
-#define X86_RWLOCK_SIZE    32
+typedef struct i386_rwlock_s {
+    uint32_t    lock;
+    uint32_t    waiters;
+    uint32_t    pad[4];
+    uint8_t     flags;
+    uint8_t     shared;
+    uint8_t     pad2[6];
+} i386_rwlock_t;
+#define RWLOCK_WRITER   0x7fffffffu
+#define RWLOCK_WAITING  0x80000000u
+
+static int rwlock_futex_op(i386_rwlock_t* rw, int op)
+{
+    return rw->shared ? op : (op | FUTEX_PRIVATE_FLAG);
+}
+
+static void rwlock_wait(i386_rwlock_t* rw, int writer)
+{
+    uint32_t val = __atomic_load_n(&rw->lock, __ATOMIC_SEQ_CST);
+    if(!val || (!writer && (val & RWLOCK_WRITER) != RWLOCK_WRITER))
+        return;
+    __atomic_add_fetch(&rw->waiters, 1, __ATOMIC_SEQ_CST);
+    __atomic_compare_exchange_n(&rw->lock, &val, val | RWLOCK_WAITING, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    syscall(SYS_futex, &rw->lock, rwlock_futex_op(rw, FUTEX_WAIT), val | RWLOCK_WAITING, NULL, NULL, 0);
+    __atomic_sub_fetch(&rw->waiters, 1, __ATOMIC_SEQ_CST);
+}
+
+static void rwlock_spin(i386_rwlock_t* rw)
+{
+    for(int i = 0; i < 100 && __atomic_load_n(&rw->lock, __ATOMIC_RELAXED) && !__atomic_load_n(&rw->waiters, __ATOMIC_RELAXED); ++i)
+        __asm__ __volatile__("" ::: "memory");
+}
+
 EXPORT int my32_pthread_rwlock_init(void* rdlock, void* attr)
 {
-    // the structure is bigger, but the "active" part should be the same size, so just save/restoore the padding at init
-    uint8_t buff[sizeof(pthread_rwlock_t)];
-    if(rdlock && sizeof(pthread_rwlock_t)>X86_RWLOCK_SIZE) {
-        memcpy(buff, rdlock+X86_RWLOCK_SIZE, sizeof(pthread_rwlock_t)-X86_RWLOCK_SIZE);
+    i386_rwlock_t* rw = rdlock;
+    int pshared = PTHREAD_PROCESS_PRIVATE;
+    int kind = PTHREAD_RWLOCK_DEFAULT_NP;
+    if(attr) {
+        pthread_rwlockattr_getpshared(attr, &pshared);
+        pthread_rwlockattr_getkind_np(attr, &kind);
     }
-    int ret = pthread_rwlock_init(rdlock, attr);
-    if(rdlock && sizeof(pthread_rwlock_t)>X86_RWLOCK_SIZE) {
-        memcpy(rdlock+X86_RWLOCK_SIZE, buff, sizeof(pthread_rwlock_t)-X86_RWLOCK_SIZE);
-    }
-    return ret;
+    memset(rw, 0, sizeof(*rw));
+    rw->flags = kind;
+    rw->shared = pshared == PTHREAD_PROCESS_SHARED;
+    return 0;
 }
 EXPORT int my32___pthread_rwlock_init(void*, void*) __attribute__((alias("my32_pthread_rwlock_init")));
 
 EXPORT int my32_pthread_rwlock_destroy(void* rdlock)
 {
-    // the structure is bigger, but the "active" part should be the same size, so just save/restore the padding at init
-    uint8_t buff[sizeof(pthread_rwlock_t)];
-    if(rdlock && sizeof(pthread_rwlock_t)>X86_RWLOCK_SIZE) {
-        memcpy(buff, rdlock+X86_RWLOCK_SIZE, sizeof(pthread_rwlock_t)-X86_RWLOCK_SIZE);
-    }
-    int ret = pthread_rwlock_destroy(rdlock);
-    if(rdlock && sizeof(pthread_rwlock_t)>X86_RWLOCK_SIZE) {
-        memcpy(rdlock+X86_RWLOCK_SIZE, buff, sizeof(pthread_rwlock_t)-X86_RWLOCK_SIZE);
-    }
+    return 0;
+}
+EXPORT int my32___pthread_rwlock_destroy(void*) __attribute__((alias("my32_pthread_rwlock_destroy")));
+
+EXPORT int my32_pthread_rwlock_tryrdlock(void* rdlock)
+{
+    i386_rwlock_t* rw = rdlock;
+    uint32_t val = __atomic_load_n(&rw->lock, __ATOMIC_RELAXED);
+    do {
+        uint32_t cnt = val & RWLOCK_WRITER;
+        if(cnt == RWLOCK_WRITER)
+            return EBUSY;
+        if(cnt == RWLOCK_WRITER - 1)
+            return EAGAIN;
+    } while(!__atomic_compare_exchange_n(&rw->lock, &val, val + 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED));
+    return 0;
+}
+EXPORT int my32_pthread_rwlock_trywrlock(void* rdlock)
+{
+    i386_rwlock_t* rw = rdlock;
+    uint32_t val = 0;
+    return __atomic_compare_exchange_n(&rw->lock, &val, RWLOCK_WRITER, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED) ? 0 : EBUSY;
+}
+
+EXPORT int my32_pthread_rwlock_rdlock(void* rdlock)
+{
+    int ret = my32_pthread_rwlock_tryrdlock(rdlock);
+    if(ret != EBUSY)
+        return ret;
+    rwlock_spin(rdlock);
+    while((ret = my32_pthread_rwlock_tryrdlock(rdlock)) == EBUSY)
+        rwlock_wait(rdlock, 0);
     return ret;
 }
+EXPORT int my32___pthread_rwlock_rdlock(void*) __attribute__((alias("my32_pthread_rwlock_rdlock")));
+
+EXPORT int my32_pthread_rwlock_wrlock(void* rdlock)
+{
+    int ret = my32_pthread_rwlock_trywrlock(rdlock);
+    if(ret != EBUSY)
+        return ret;
+    rwlock_spin(rdlock);
+    while((ret = my32_pthread_rwlock_trywrlock(rdlock)) == EBUSY)
+        rwlock_wait(rdlock, 1);
+    return ret;
+}
+EXPORT int my32___pthread_rwlock_wrlock(void*) __attribute__((alias("my32_pthread_rwlock_wrlock")));
+
+EXPORT int my32_pthread_rwlock_unlock(void* rdlock)
+{
+    i386_rwlock_t* rw = rdlock;
+    uint32_t val = __atomic_load_n(&rw->lock, __ATOMIC_SEQ_CST);
+    uint32_t cnt, newval, waiters;
+    do {
+        cnt = val & RWLOCK_WRITER;
+        waiters = __atomic_load_n(&rw->waiters, __ATOMIC_SEQ_CST);
+        newval = (cnt == RWLOCK_WRITER || cnt == 1) ? 0 : val - 1;
+    } while(!__atomic_compare_exchange_n(&rw->lock, &val, newval, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
+    if(!newval && (waiters || (val & RWLOCK_WAITING)))
+        syscall(SYS_futex, &rw->lock, rwlock_futex_op(rw, FUTEX_WAKE), cnt, NULL, NULL, 0);
+    return 0;
+}
+EXPORT int my32___pthread_rwlock_unlock(void*) __attribute__((alias("my32_pthread_rwlock_unlock")));
 
 EXPORT void my32___pthread_unwind_next(x64emu_t* emu, void* p)
 {
@@ -641,6 +736,19 @@ EXPORT int my32_pthread_cond_timedwait(x64emu_t* emu, void* cond, void* mutex, v
     }
     return pthread_cond_timedwait(c, m, atime);
 }
+#ifdef HAVE_PTHREAD_COND_CLOCKWAIT
+EXPORT int my32_pthread_cond_clockwait(x64emu_t* emu, void* cond, void* mutex, int clockid, void* abstime)
+{
+    pthread_mutex_t* m = getAlignedMutex((pthread_mutex_t*)mutex);
+    pthread_cond_t * c = get_cond(cond);
+    struct timespec* atime = abstime;
+    while(atime->tv_nsec>1000000000LL) {
+        atime->tv_nsec-=1000000000LL;
+        ++atime->tv_sec;
+    }
+    return pthread_cond_clockwait(c, m, clockid, atime);
+}
+#endif
 EXPORT int my32_pthread_cond_wait(x64emu_t* emu, void* cond, void* mutex)
 {
     pthread_mutex_t* m = getAlignedMutex((pthread_mutex_t*)mutex);
@@ -693,8 +801,8 @@ EXPORT int my32_pthread_attr_init(x64emu_t* emu, void* attr)
 EXPORT int my32_pthread_getattr_np(x64emu_t* emu, uintptr_t th, void* attr)
 {
     (void)emu;
-    int ret = pthread_getattr_np(th, get_attr(attr));
-    if(!ret && th==pthread_self()) {
+    int ret = pthread_getattr_np((pthread_t) th, get_attr(attr));
+    if(!ret && (pthread_t) th == pthread_self()) {
         if(!emu->context->stacksizes) {
             emu->context->stacksizes = kh_init(threadstack);
         }
@@ -884,6 +992,7 @@ EXPORT int my32_pthread_setaffinity_np(x64emu_t* emu, pthread_t thread, int cpus
     return ret;
 }
 
+#ifdef HAVE_PTHREAD_ATTR_SETAFFINITY_NP
 EXPORT int my32_pthread_attr_setaffinity_np(x64emu_t* emu, void* attr, uint32_t cpusetsize, void* cpuset)
 {
     if(cpusetsize>0x1000) {
@@ -905,6 +1014,8 @@ EXPORT int my32_pthread_attr_setaffinity_np(x64emu_t* emu, void* attr, uint32_t 
 
     return ret;
 }
+#endif
+#ifdef HAVE_PTHREAD_ATTR_GETAFFINITY_NP
 EXPORT int my32_pthread_attr_getaffinity_np(x64emu_t* emu, void* attr, uint32_t cpusetsize, void* cpuset)
 {
     if(cpusetsize>0x1000) {
@@ -919,6 +1030,7 @@ EXPORT int my32_pthread_attr_getaffinity_np(x64emu_t* emu, void* attr, uint32_t 
 	}
 	return ret;
 }
+#endif
 
 #endif
 
@@ -1057,7 +1169,14 @@ EXPORT int my32_pthread_mutex_init(pthread_mutex_t *m, pthread_mutexattr_t *att)
     fake->__kind = KIND_SIGN;
     fake->real_mutex = to_ptrv(createNewMutex());
     int ret = pthread_mutex_init(from_ptrv(fake->real_mutex), att);
+#ifdef __GLIBC__
     fake->i386__kind = ((struct __pthread_mutex_s*)from_ptrv(fake->real_mutex))->__kind;
+#else
+    // reads only the basic mutex type & fails silently
+    int kind = PTHREAD_MUTEX_NORMAL;
+    if(att) pthread_mutexattr_gettype(att, &kind);
+    fake->i386__kind = kind;
+#endif
     printf_log(LOG_DEBUG, "(init t%d %p) ", fake->i386__kind, from_ptrv(fake->real_mutex));
     return ret;
 }
@@ -1073,6 +1192,13 @@ EXPORT int my32_pthread_mutex_timedlock(pthread_mutex_t *m, const struct timespe
 {
     return pthread_mutex_timedlock(getAlignedMutex(m), t);
 }
+
+#ifdef HAVE_PTHREAD_MUTEX_CLOCKLOCK
+EXPORT int my32_pthread_mutex_clocklock(pthread_mutex_t *m, int clockid, const struct timespec * t)
+{
+    return pthread_mutex_clocklock(getAlignedMutex(m), clockid, t);
+}
+#endif
 
 EXPORT int my32_pthread_mutex_trylock(pthread_mutex_t *m)
 {
@@ -1102,6 +1228,7 @@ void init_pthread_helper_32()
 
     // search for older symbol for pthread_kill
     {
+#ifdef HAVE_DLVSYM
         char buff[50];
         for(int i=0; i<34 && !real_phtread_kill_old; ++i) {
             snprintf(buff, 50, "GLIBC_2.%d", i);
@@ -1110,6 +1237,7 @@ void init_pthread_helper_32()
     }
     if(!real_phtread_kill_old) {
         printf_log(LOG_INFO, "Warning, older than 2.34 pthread_kill not found, using current one\n");
+#endif
         real_phtread_kill_old = (iFLi_t)pthread_kill;
     }
     // pthread_yield (or sched_yield if not found)

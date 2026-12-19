@@ -6,7 +6,15 @@ EXPORTS
   RetToEntryThunk DATA
   BeginSimulation DATA
   ResetToConsistentState
+  BTCpu64FlushInstructionCache
   BTCpu64IsProcessorFeaturePresent
+  BTCpu64NotifyMemoryDirty
+  BTCpu64NotifyReadFile
+  NotifyMapViewOfSection
+  NotifyMemoryAlloc
+  NotifyMemoryFree
+  NotifyMemoryProtect
+  NotifyUnmapViewOfSection
   ProcessInit
   ThreadInit
   ThreadTerm

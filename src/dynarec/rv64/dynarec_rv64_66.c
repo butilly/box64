@@ -111,6 +111,15 @@ uintptr_t dynarec64_66(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ni
             INST_NAME("OR AX, Iw");
             SETFLAGS(X_ALL, SF_SET_PENDING, NAT_FLAGS_FUSION);
             i32 = F16;
+            if (!dyn->insts[ninst].x64.gen_flags && !dyn->insts[ninst].nat_flags_fusion) {
+                if (i32 && i32 <= 2047) {
+                    ORI(xRAX, xRAX, i32);
+                } else if (i32) {
+                    MOV32w(x2, i32);
+                    OR(xRAX, xRAX, x2);
+                }
+                break;
+            }
             ZEXTH(x1, xRAX);
             MOV32w(x2, i32);
             emit_or16(dyn, ninst, x1, x2, x3, x4);
@@ -244,6 +253,16 @@ uintptr_t dynarec64_66(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ni
             INST_NAME("AND AX, Iw");
             SETFLAGS(X_ALL, SF_SET_PENDING, NAT_FLAGS_FUSION);
             i32 = F16;
+            if (!dyn->insts[ninst].x64.gen_flags && !dyn->insts[ninst].nat_flags_fusion) {
+                const int32_t mask = ~0xffff | i32;
+                if (mask != -1 && mask >= -2048) {
+                    ANDI(xRAX, xRAX, mask);
+                } else if (mask != -1) {
+                    MOV64x(x2, mask);
+                    AND(xRAX, xRAX, x2);
+                }
+                break;
+            }
             ZEXTH(x1, xRAX);
             MOV32w(x2, i32);
             emit_and16(dyn, ninst, x1, x2, x3, x4);
@@ -320,6 +339,15 @@ uintptr_t dynarec64_66(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ni
             INST_NAME("XOR AX, Iw");
             SETFLAGS(X_ALL, SF_SET_PENDING, NAT_FLAGS_FUSION);
             i32 = F16;
+            if (!dyn->insts[ninst].x64.gen_flags && !dyn->insts[ninst].nat_flags_fusion) {
+                if (i32 && i32 <= 2047) {
+                    XORI(xRAX, xRAX, i32);
+                } else if (i32) {
+                    MOV32w(x2, i32);
+                    XOR(xRAX, xRAX, x2);
+                }
+                break;
+            }
             ZEXTH(x1, xRAX);
             MOV32w(x2, i32);
             emit_xor16(dyn, ninst, x1, x2, x3, x4, x5);
@@ -362,7 +390,7 @@ uintptr_t dynarec64_66(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ni
         case 0x46:
         case 0x47:
             INST_NAME("INC Reg16 (32bits)");
-            SETFLAGS(X_ALL & ~X_CF, SF_SUBSET_PENDING, NAT_FLAGS_FUSION);
+            SETFLAGS(X_ALL & ~X_CF, SF_SUBSET, NAT_FLAGS_FUSION);
             gd = TO_NAT(opcode & 7);
             ZEXTH(x1, gd);
             emit_inc16(dyn, ninst, x1, x2, x3, x4, x5);
@@ -377,7 +405,7 @@ uintptr_t dynarec64_66(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ni
         case 0x4E:
         case 0x4F:
             INST_NAME("DEC Reg16 (32bits)");
-            SETFLAGS(X_ALL & ~X_CF, SF_SUBSET_PENDING, NAT_FLAGS_FUSION);
+            SETFLAGS(X_ALL & ~X_CF, SF_SUBSET, NAT_FLAGS_FUSION);
             gd = TO_NAT(opcode & 7);
             ZEXTH(x1, gd);
             emit_dec16(dyn, ninst, x1, x2, x3, x4, x5);
@@ -549,6 +577,17 @@ uintptr_t dynarec64_66(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ni
                         INST_NAME("OR Ew, Ib");
                     }
                     SETFLAGS(X_ALL, SF_SET_PENDING, NAT_FLAGS_FUSION);
+                    if (MODREG && !dyn->insts[ninst].x64.gen_flags && !dyn->insts[ninst].nat_flags_fusion) {
+                        const int target = TO_NAT((nextop & 7) + (rex.b << 3));
+                        const uint16_t mask = opcode == 0x81 ? F16 : (uint16_t)(int16_t)F8S;
+                        if (mask && mask <= 2047) {
+                            ORI(target, target, mask);
+                        } else if (mask) {
+                            MOV32w(x2, mask);
+                            OR(target, target, x2);
+                        }
+                        break;
+                    }
                     GETEW(x1, (opcode == 0x81) ? 2 : 1);
                     if (opcode == 0x81)
                         u64 = F16;
@@ -599,6 +638,18 @@ uintptr_t dynarec64_66(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ni
                         INST_NAME("AND Ew, Ib");
                     }
                     SETFLAGS(X_ALL, SF_SET_PENDING, NAT_FLAGS_FUSION);
+                    if (MODREG && !dyn->insts[ninst].x64.gen_flags && !dyn->insts[ninst].nat_flags_fusion) {
+                        const int target = TO_NAT((nextop & 7) + (rex.b << 3));
+                        const uint16_t immediate = opcode == 0x81 ? F16 : (uint16_t)(int16_t)F8S;
+                        const int32_t mask = ~0xffff | immediate;
+                        if (mask != -1 && mask >= -2048) {
+                            ANDI(target, target, mask);
+                        } else if (mask != -1) {
+                            MOV64x(x2, mask);
+                            AND(target, target, x2);
+                        }
+                        break;
+                    }
                     GETEW(x1, (opcode == 0x81) ? 2 : 1);
                     if (opcode == 0x81)
                         u64 = F16;
@@ -631,6 +682,17 @@ uintptr_t dynarec64_66(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ni
                         INST_NAME("XOR Ew, Ib");
                     }
                     SETFLAGS(X_ALL, SF_SET_PENDING, NAT_FLAGS_FUSION);
+                    if (MODREG && !dyn->insts[ninst].x64.gen_flags && !dyn->insts[ninst].nat_flags_fusion) {
+                        const int target = TO_NAT((nextop & 7) + (rex.b << 3));
+                        const uint16_t mask = opcode == 0x81 ? F16 : (uint16_t)(int16_t)F8S;
+                        if (mask && mask <= 2047) {
+                            XORI(target, target, mask);
+                        } else if (mask) {
+                            MOV32w(x2, mask);
+                            XOR(target, target, x2);
+                        }
+                        break;
+                    }
                     GETEW(x1, (opcode == 0x81) ? 2 : 1);
                     if (opcode == 0x81)
                         u64 = F16;
@@ -687,7 +749,7 @@ uintptr_t dynarec64_66(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ni
                 BNEZ_MARK(x3);
 
                 ANDI(x3, ed, 0b10);
-                LUI(x5, 0xffff0);
+                MOV64x(x5, 0xFFFFFFFFFFFF0000);
                 ZEXTH(x6, gd);
                 BNEZ_MARK3(x3);
 
@@ -850,7 +912,7 @@ uintptr_t dynarec64_66(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ni
             SETFLAGS(X_ALL, SF_SET_NODF, NAT_FLAGS_NOFUSION);
             POP1_16(x1);
             FLAGS_ADJUST_FROM11(x1, x1, x2);
-            LUI(x2, 0xffff0);
+            MOV64x(x2, 0xFFFFFFFFFFFF0000);
             AND(xFlags, xFlags, x2);
             OR(xFlags, xFlags, x1);
             MOV32w(x1, 0x3F7FF7);
@@ -905,8 +967,11 @@ uintptr_t dynarec64_66(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ni
         case 0xA4:
             return dynarec64_00(dyn, addr - 1, ip, ninst, rex, ok, need_epilog);
         case 0xA5:
+            UP32_READ(xRSI);
+            UP32_READ(xRDI);
             if (rex.rep) {
                 INST_NAME("REP MOVSW");
+                UP32_READ(xRCX);
                 CBZ_NEXT(xRCX);
                 if (rex.is67 && !rex.is32bits) {
                     ZEROUP(xRSI);
@@ -952,13 +1017,17 @@ uintptr_t dynarec64_66(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ni
             SMWRITE();
             break;
         case 0xA7:
+            UP32_READ(xRSI);
+            UP32_READ(xRDI);
             switch (rex.rep) {
                 case 1:
                 case 2:
                     if (rex.rep == 1) {
                         INST_NAME("REPNZ CMPSW");
+                        UP32_READ(xRCX);
                     } else {
                         INST_NAME("REPZ CMPSW");
+                        UP32_READ(xRCX);
                     }
                     if (BOX64DRENV(dynarec_safeflags) > 1) {
                         READFLAGS(X_ALL);
@@ -1025,8 +1094,10 @@ uintptr_t dynarec64_66(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ni
             emit_test16(dyn, ninst, x1, x2, x3, x4, x5);
             break;
         case 0xAB:
+            UP32_READ(xRDI);
             if (rex.rep) {
                 INST_NAME("REP STOSW");
+                UP32_READ(xRCX);
                 CBZ_NEXT(xRCX);
                 if (rex.is67 && !rex.is32bits) {
                     ZEROUP(xRDI);
@@ -1056,8 +1127,30 @@ uintptr_t dynarec64_66(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ni
             }
             break;
         case 0xAD:
+            UP32_READ(xRSI);
             if (rex.rep) {
-                DEFAULT;
+                INST_NAME("REP LODSW");
+                UP32_READ(xRCX);
+                CBZ_NEXT(xRCX);
+                if (rex.is67 && !rex.is32bits) {
+                    ZEROUP(xRSI);
+                }
+                ANDI(x1, xFlags, 1 << F_DF);
+                BNEZ_MARK2(x1);
+                MARK; // Part with DF==0
+                LHU(x2, xRSI, 0);
+                INSHz(xRAX, x2, x3, x4, 1, 0);
+                ADDI(xRSI, xRSI, 2);
+                SUBI(xRCX, xRCX, 1);
+                BNEZ_MARK(xRCX);
+                B_MARKLOCK_nocond;
+                MARK2; // Part with DF==1
+                LHU(x2, xRSI, 0);
+                INSHz(xRAX, x2, x3, x4, 1, 0);
+                SUBI(xRSI, xRSI, 2);
+                SUBI(xRCX, xRCX, 1);
+                BNEZ_MARK2(xRCX);
+                MARKLOCK;
             } else {
                 INST_NAME("LODSW");
                 GETDIR(x1, x2, 2);
@@ -1070,13 +1163,17 @@ uintptr_t dynarec64_66(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ni
             }
             break;
         case 0xAF:
+            UP32_READ(xRDI);
+            if (rex.w) MARKREGs(xRAX);
             switch (rex.rep) {
                 case 1:
                 case 2:
                     if (rex.rep == 1) {
                         INST_NAME("REPNZ SCASW");
+                        UP32_READ(xRCX);
                     } else {
                         INST_NAME("REPZ SCASW");
+                        UP32_READ(xRCX);
                     }
                     if (BOX64DRENV(dynarec_safeflags) > 1) {
                         READFLAGS(X_ALL);
@@ -1194,10 +1291,12 @@ uintptr_t dynarec64_66(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ni
                     break;
                 case 2:
                     INST_NAME("RCL Ew, Ib");
-                    if (geted_ib(dyn, addr, ninst, nextop) & 0x1f) {
-                        READFLAGS(X_CF);
-                        // removed PENDING on purpose
-                        SETFLAGS(X_OF | X_CF, SF_SUBSET, NAT_FLAGS_FUSION);
+                    u8 = geted_ib(dyn, addr, ninst, nextop) & 0x1f;
+                    if (u8) {
+                        if (u8 % 17) {
+                            READFLAGS(X_CF);
+                            SETFLAGS(X_OF | X_CF, SF_SUBSET, NAT_FLAGS_FUSION);
+                        }
                         GETEW(x1, 1);
                         u8 = (F8) & 0x1f;
                         emit_rcl16c(dyn, ninst, ed, u8, x4, x5);
@@ -1209,10 +1308,12 @@ uintptr_t dynarec64_66(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ni
                     break;
                 case 3:
                     INST_NAME("RCR Ew, Ib");
-                    if (geted_ib(dyn, addr, ninst, nextop) & 0x1f) {
-                        READFLAGS(X_CF);
-                        // removed PENDING on purpose
-                        SETFLAGS(X_OF | X_CF, SF_SUBSET, NAT_FLAGS_FUSION);
+                    u8 = geted_ib(dyn, addr, ninst, nextop) & 0x1f;
+                    if (u8) {
+                        if (u8 % 17) {
+                            READFLAGS(X_CF);
+                            SETFLAGS(X_OF | X_CF, SF_SUBSET, NAT_FLAGS_FUSION);
+                        }
                         GETEW(x1, 1);
                         u8 = (F8) & 0x1f;
                         emit_rcr16c(dyn, ninst, ed, u8, x4, x5);
@@ -1617,14 +1718,14 @@ uintptr_t dynarec64_66(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ni
             switch ((nextop >> 3) & 7) {
                 case 0:
                     INST_NAME("INC Ew");
-                    SETFLAGS(X_ALL & ~X_CF, SF_SUBSET_PENDING, NAT_FLAGS_FUSION);
+                    SETFLAGS(X_ALL & ~X_CF, SF_SUBSET, NAT_FLAGS_FUSION);
                     GETEW(x1, 0);
                     emit_inc16(dyn, ninst, x1, x2, x4, x5, x6);
                     EWBACK;
                     break;
                 case 1:
                     INST_NAME("DEC Ew");
-                    SETFLAGS(X_ALL & ~X_CF, SF_SUBSET_PENDING, NAT_FLAGS_FUSION);
+                    SETFLAGS(X_ALL & ~X_CF, SF_SUBSET, NAT_FLAGS_FUSION);
                     GETEW(x1, 0);
                     emit_dec16(dyn, ninst, x1, x2, x4, x5, x6);
                     EWBACK;

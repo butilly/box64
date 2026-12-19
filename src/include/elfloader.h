@@ -54,16 +54,17 @@ uintptr_t GetEntryPoint(lib_t* maplib, elfheader_t* h);
 uintptr_t GetLastByte(elfheader_t* h);
 void AddSymbols(lib_t *maplib, elfheader_t* h);
 int NeededLibs(elfheader_t* h);
+char* ExpandNeededLibs(elfheader_t* h, char* rpath);
 int LoadNeededLibs(elfheader_t* h, lib_t *maplib, int local, int bindnow, int deepbind, box64context_t *box64, x64emu_t* emu);
 needed_libs_t* GetELfNeededLibs(elfheader_t* h);
 uintptr_t GetElfInit(elfheader_t* h);
 uintptr_t GetElfFini(elfheader_t* h);
 void RefreshElfTLS(elfheader_t* h, x64emu_t* emu);
+void RunElfPreInit(elfheader_t* h, x64emu_t *emu);
 void RunElfInit(elfheader_t* h, x64emu_t *emu);
 void RunElfFini(elfheader_t* h, x64emu_t *emu);
 void RunDeferredElfInit(x64emu_t *emu);
 void MarkElfInitDone(elfheader_t* h);
-void MallocHookRun(elfheader_t* h);
 void* GetBaseAddress(elfheader_t* h);
 void* GetElfDelta(elfheader_t* h);
 uint32_t GetBaseSize(elfheader_t* h);
@@ -102,6 +103,19 @@ int ElfGetSymTabStartEnd64(elfheader_t* head, uintptr_t *offs, uintptr_t *end, c
 void* GetNativeSymbolUnversioned(void* lib, const char* name);
 
 void AddMainElfToLinkmap(elfheader_t* lib);
+#ifdef BOX32
+void AddMainElfToLinkmap32(elfheader_t* lib);
+#endif
+
+typedef struct r_debug_s r_debug_t;
+// The struct a main ELF's DT_DEBUG points to, described by the link map of the loaded ELFs.
+// Defined in librarian/library.c, and lazily created because an ELF's .dynamic is patched during
+// its own load (in 32bits, that happens before AddMainElfToLinkmap32)
+r_debug_t* getMainRDebug(void);
+#ifdef BOX32
+typedef struct r_debug32_s r_debug32_t;
+r_debug32_t* getMainRDebug32(void);
+#endif
 
 void PltResolver32(x64emu_t* emu);
 void PltResolver64(x64emu_t* emu);

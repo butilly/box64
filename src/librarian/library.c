@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#define _GNU_SOURCE
 #define __USE_GNU
 #include <stdint.h>
 #include <stdio.h>
@@ -28,6 +27,7 @@
 #include "symbols.h"
 #include "elfs/elfloader_private.h"
 #include "library_inner.h"
+#include "tbb.h"
 
 #include "wrappedlibs.h"
 // create the native lib list
@@ -382,11 +382,6 @@ static int loadEmulatedLib(const char* libname, library_t *lib, box64context_t* 
             SET_BOX64ENV(unity, 1);
             env_changed = 1;
         }
-        if(libname && BOX64ENV(dynarec_tbb) && strstr(libname, "libtbb.so")) {
-            printf_dump(LOG_INFO, "libtbb detected, enable Dynarec StrongMem\n");
-            SET_BOX64ENV(dynarec_strongmem, 1);
-            env_changed = 1;
-        }
         #endif
         if(libname && BOX64ENV(jvm) && strstr(libname, "libjvm.so")) {
             #ifdef DYNAREC
@@ -398,11 +393,6 @@ static int loadEmulatedLib(const char* libname, library_t *lib, box64context_t* 
             printf_dump(LOG_INFO, "libjvm detected, hide SSE 4.2\n");
             #endif
             SET_BOX64ENV(sse42, 0);
-            env_changed = 1;
-        }
-        if(libname && BOX64ENV(libcef) && strstr(libname, "libcef.so")) {
-            printf_dump(LOG_INFO, "libcef detected, using malloc_hack=2\n");
-            SET_BOX64ENV(malloc_hack, 2);
             env_changed = 1;
         }
         if (env_changed) PrintEnvVariables(&box64env, LOG_INFO);
@@ -611,6 +601,16 @@ int FinalizeLibrary(library_t* lib, lib_t* local_maplib, int bindnow, int deepbi
             printf_log(LOG_NONE, "Error: relocating Plt symbols in elf %s\n", lib->name);
             return 1;
         }
+#ifdef DYNAREC
+        if (BOX64ENV(dynarec_tbb) && lib->name && strstr(lib->name, "libtbb.so")) {
+            if (TBBTSOAddElf(elf_header)) {
+                printf_log(LOG_INFO, "libtbb detected, applying safe StrongMem emulation to its code range\n");
+            } else {
+                printf_log(LOG_INFO, "libtbb detected but oneTBB pattern matching failed, falling back to conservative but inaccurate StrongMem emulation settings\n");
+                SET_BOX64ENV(dynarec_strongmem, 1);
+            }
+        }
+#endif
 #ifdef HAVE_TRACE
         if(trace_func) {
             int weak;
@@ -720,6 +720,15 @@ void Free1Library(library_t **the_lib, x64emu_t* emu)
     // remove from the dlopen collection
     if(lib->dlopen)
         RemoveDlopen(the_lib, lib->dlopen);
+    // and from the linkmap, as l_name points to lib->path (or a native name) that is gone now
+    if(my_context) {
+        #ifdef BOX32
+        if(box64_is32bits)
+            removeLinkMapLib32(lib);
+        else
+        #endif
+            removeLinkMapLib(lib);
+    }
     initDummyLib(lib);
     //box_free(lib);
     if(*the_lib == lib)
@@ -735,6 +744,10 @@ void Free1Library(library_t **the_lib, x64emu_t* emu)
 char* GetNameLib(library_t* lib)
 {
     return lib->name;
+}
+char* GetPathLib(library_t* lib)
+{
+    return lib?lib->path:NULL;
 }
 
 #ifndef PATH_MAX
@@ -1142,6 +1155,16 @@ int GetNeededLibsN(library_t* lib) {
     }
     return 0;
 }
+
+int GetNeededLibsInitN(library_t* lib)
+{
+    switch (lib->type) {
+        case LIB_WRAPPED: return lib->w.needed?lib->w.needed->init_size:0;
+        case LIB_EMULATED: return lib->e.elf->needed?lib->e.elf->needed->init_size:0;
+    }
+    return 0;
+}
+
 library_t* GetNeededLib(library_t* lib, int idx)
 {
     switch (lib->type) {
@@ -1233,7 +1256,30 @@ void removeLinkMapLib32(library_t* lib)
         ((linkmap32_t*)from_ptrv(lm->l_next))->l_prev = lm->l_prev;
     if(lm->l_prev)
         ((linkmap32_t*)from_ptrv(lm->l_prev))->l_next = lm->l_next;
+    if(my_context->linkmap32 == lm) {
+        my_context->linkmap32 = (linkmap32_t*)from_ptrv(lm->l_next);
+        if(my_context->r_debug32)
+            getMainRDebug32();
+    }
     actual_free(lm);
+}
+
+// Lazily created because a 32bits main ELF is patched during its load, before AddMainElfToLinkmap32
+r_debug32_t* getMainRDebug32(void)
+{
+    extern r_debug32_t my32__r_debug;
+    if(!my_context->r_debug32) {
+        r_debug32_t* dbg = (r_debug32_t*)actual_calloc(1, sizeof(r_debug32_t));
+        if(!dbg)
+            return NULL;
+        my_context->r_debug32 = dbg;
+    }
+    my_context->r_debug32->r_version = LD_RDEBUG_VERSION;
+    my_context->r_debug32->r_state = LD_RDEBUG_STATE;
+    my_context->r_debug32->r_map = to_ptrv(my_context->linkmap32);
+    my32__r_debug = *my_context->r_debug32;
+
+    return my_context->r_debug32;
 }
 
 void AddMainElfToLinkmap32(elfheader_t* elf)
@@ -1243,6 +1289,8 @@ void AddMainElfToLinkmap32(elfheader_t* elf)
     lm->l_addr = (Elf32_Addr)to_ptrv(GetElfDelta(elf));
     lm->l_name = to_cstring(my_context->fullpath);
     lm->l_ld = to_ptrv(GetLoadedDynamicSection(elf));
+
+    getMainRDebug32();
 }
 #endif
 
@@ -1289,7 +1337,25 @@ void removeLinkMapLib(library_t* lib)
         lm->l_next->l_prev = lm->l_prev;
     if(lm->l_prev)
         lm->l_prev->l_next = lm->l_next;
+    if(my_context->linkmap == lm) {
+        my_context->linkmap = lm->l_next;
+        if(my_context->r_debug)
+            getMainRDebug();
+    }
     actual_free(lm);
+}
+
+// Refreshed on every call because the main ELF's .dynamic is patched during its own load, before the
+// linkmap head exists
+r_debug_t* getMainRDebug(void)
+{
+    extern r_debug_t my__r_debug;
+    my_context->r_debug = &my__r_debug;
+    my__r_debug.r_version = LD_RDEBUG_VERSION;
+    my__r_debug.r_state = LD_RDEBUG_STATE;
+    my__r_debug.r_map = my_context->linkmap;
+
+    return my_context->r_debug;
 }
 
 void AddMainElfToLinkmap(elfheader_t* elf)
@@ -1299,6 +1365,8 @@ void AddMainElfToLinkmap(elfheader_t* elf)
     lm->l_addr = (Elf64_Addr)GetElfDelta(elf);
     lm->l_name = my_context->fullpath;
     lm->l_ld = GetLoadedDynamicSection(elf);
+
+    getMainRDebug();
 }
 
 needed_libs_t* new_neededlib(int n)
@@ -1322,6 +1390,13 @@ void free_neededlib(needed_libs_t* needed)
     if(needed->rpath) {
         FreeCollection(needed->rpath);
         box_free(needed->rpath);
+    }
+    if(needed->nonstaticnames) {
+        for(int i=0; i<needed->ns_size; ++i)
+            box_free(needed->nonstaticnames[i]);
+        box_free(needed->nonstaticnames);
+        needed->ns_size = 0;
+        needed->nonstaticnames = NULL;
     }
     box_free(needed);
 }
@@ -1406,7 +1481,29 @@ needed_libs_t* copy_neededlib(needed_libs_t* needed)
     ret->names = (char**)box_calloc(ret->cap, sizeof(char*));
     memcpy(ret->libs, needed->libs, ret->size*sizeof(library_t*));
     memcpy(ret->names, needed->names, ret->size*sizeof(char*));
+    if(needed->nonstaticnames) {
+        ret->ns_size = needed->ns_size;
+        ret->nonstaticnames = (char**)box_malloc(ret->ns_size*sizeof(char*));
+        for(int i=0; i<ret->ns_size; ++i)
+            ret->nonstaticnames[i] = box_strdup(needed->nonstaticnames[i]);
+    }
     return ret;
+}
+char* add1nsname(needed_libs_t* needed, char* nsname)
+{
+    if(!needed->ns_size) {
+        needed->ns_size = 1;
+        needed->nonstaticnames = (char**)box_malloc(needed->ns_size*sizeof(char*));
+        needed->nonstaticnames[0] = nsname;
+        return needed->nonstaticnames[0];
+    }
+    for(int i=0; i<needed->ns_size; ++i)
+        if(!strcmp(needed->nonstaticnames[i], nsname))
+            return needed->nonstaticnames[i];
+    int i = needed->ns_size++;
+    needed->nonstaticnames = (char**)box_realloc(needed->nonstaticnames, (i+1)*sizeof(char*));
+    needed->nonstaticnames[i] = nsname;
+    return needed->nonstaticnames[i];
 }
 
 void setNeededLibs(library_t* lib, int n, ...)

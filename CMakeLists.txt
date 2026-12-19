@@ -6,6 +6,7 @@ SET(CMAKE_C_FLAGS_DEBUG  "-O0 -g")
 SET(CMAKE_CXX_FLAGS_DEBUG  "-O0 -g")
 
 option(NOBOX64 "Set to ON to NOT build the main box64 binary (usefull for building box64 dll only)" ${NOBOX64})
+option(LIBBOX64 "Set to ON to also build libbox64 shared library" OFF)
 option(RPI3ARM64 "Set to ON if targeting an RaspberryPI3 device with multiarch arm64 and armhf" ${RPI3ARM64})
 option(RPI4ARM64 "Set to ON if targeting an RaspberryPI4 device with multiarch arm64 and armhf" ${RPI4ARM64})
 option(RPI5ARM64 "Set to ON if targeting an RaspberryPi5 device with multiarch arm64 and armhf" ${RPI5ARM64})
@@ -45,12 +46,13 @@ option(BAD_PKILL "Set to ON to activate the workaround for incoherent pthread_ki
 option(SW64 "Set ON if targeting an SW64 based device" ${SW64})
 option(CI "Set to ON if running in CI" ${CI})
 option(WITH_MOLD "Set to ON to use with mold" ${WITH_MOLD})
-option(BOX32 "Set to ON to add Linux 32bits support" ${BOX32})
-option(BOX32_BINFMT "Also setup binfmt integration for box32" ${BOX32_BINFMT})
+option(BOX32 "Set to ON to add Linux 32bits support" ON)
+option(BOX32_BINFMT "Also setup binfmt integration for box32" ${BOX32})
 option(LARCH64_ABI_1 "Set to ON if building for Loongarch64 ABI 1.0 system" ${LARCH64_ABI_1})
 option(GDBJIT "Set to ON to enable GDB JIT support" ${GDBJIT})
 option(WOW64 "Set to ON if you want a WOW64 PE build in addition")
-option(ARM64EC "Set to ON to build Box64EC PE DLL module (no emulation yet)" OFF)
+option(ARM64EC "Set to ON to build the Box64EC PE DLL" OFF)
+option(WOA "Build the DLLs for native Windows on Arm" OFF)
 option(BOX64_KDE_PROFILE_PLUGIN "Build the Dolphin/KIO Box64 profile properties plugin when KF5 or KF6 is available" OFF)
 option(BUNDLE_X86_LIBS "Set to ON to download and install the x86 and x86_64 libraries bundle from the latest GitHub release during the install" OFF)
 
@@ -135,6 +137,15 @@ option(STATICBUILD "Set to ON to have a static build (Warning, not working)" ${S
 option(NO_LIB_INSTALL "Set ON to not install a few x86_64 libs that are used by many program" ${NO_LIB_INSTALL})
 option(NO_CONF_INSTALL "Set ON to not install config files" ${NO_CONF_INSTALL})
 
+# Box32 is not supported on static, Android or Termux builds
+if(STATICBUILD OR ANDROID OR TERMUX)
+    if(BOX32)
+        message(STATUS "Box32 is not supported on this target, disabling it")
+    endif()
+    set(BOX32 OFF CACHE BOOL "" FORCE)
+    set(BOX32_BINFMT OFF CACHE BOOL "" FORCE)
+endif()
+
 set(BOX64_PYTHON_MIN_VERSION 3.7)
 if(${CMAKE_VERSION} VERSION_LESS "3.12.2")
     find_package(PythonInterp ${BOX64_PYTHON_MIN_VERSION})
@@ -153,6 +164,10 @@ else()
 endif()
 
 project(box64 C ASM)
+
+if(LIBBOX64)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
 
 enable_testing()
 
@@ -265,8 +280,9 @@ elseif(LARCH64)
     set(ASMFLAGS  -pipe -march=loongarch64)
 elseif(RV64)
     add_definitions(-DRV64)
-    set(CFLAGS -pipe -march=rv64gc)
+    set(CFLAGS -pipe -march=rv64gc -fno-tree-vectorize)
     set(ASMFLAGS  -pipe -march=rv64gc)
+    add_compile_options(-fno-tree-vectorize)
 elseif(PPC64LE)
     add_definitions(-DPPC64LE)
     set(CFLAGS -pipe -mcpu=power9)
@@ -384,6 +400,9 @@ endif()
 set(BOX64_ROOT ${CMAKE_SOURCE_DIR})
 
 add_definitions(-std=gnu11 -funwind-tables -fvisibility=hidden)
+add_definitions(-D_GNU_SOURCE=1)
+add_definitions(-D_FILE_OFFSET_BITS=64)
+list(APPEND CMAKE_REQUIRED_DEFINITIONS -D_GNU_SOURCE)
 
 if(USE_CCACHE)
     find_program(CCACHE_FOUND ccache)
@@ -415,6 +434,8 @@ add_custom_target(generate_dynacache_hashes
     VERBATIM
 )
 
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/LibcChecks.cmake)
+
 # generated files
 set_source_files_properties(
     "${BOX64_ROOT}/src/git_head.h"
@@ -424,7 +445,6 @@ set_source_files_properties(
 
 set(OS_LINUX_SRC
     "${BOX64_ROOT}/src/os/backtrace.c"
-    "${BOX64_ROOT}/src/os/emit_signals_linux.c"
     "${BOX64_ROOT}/src/os/hostext_common.c"
     "${BOX64_ROOT}/src/os/hostext_linux.c"
     "${BOX64_ROOT}/src/os/freq_linux.c"
@@ -437,7 +457,6 @@ set(OS_LINUX_SRC
 )
 
 set(ELFLOADER_SRC
-    "${BOX64_ROOT}/src/main.c"
     "${BOX64_ROOT}/src/test.c"
     "${BOX64_ROOT}/src/core.c"
     "${BOX64_ROOT}/src/box64context.c"
@@ -464,7 +483,6 @@ set(ELFLOADER_SRC
     "${BOX64_ROOT}/src/emu/x64tls.c"
     "${BOX64_ROOT}/src/emu/x64trace.c"
     "${BOX64_ROOT}/src/librarian/librarian.c"
-    "${BOX64_ROOT}/src/librarian/library.c"
     "${BOX64_ROOT}/src/librarian/dictionnary.c"
     "${BOX64_ROOT}/src/librarian/symbols.c"
     "${BOX64_ROOT}/src/libtools/auxval.c"
@@ -474,6 +492,8 @@ set(ELFLOADER_SRC
     "${BOX64_ROOT}/src/libtools/syscall_user_dispatch.c"
     "${BOX64_ROOT}/src/libtools/decopcode.c"
     "${BOX64_ROOT}/src/libtools/threads.c"
+    "${BOX64_ROOT}/src/libtools/libc.c"
+    "${BOX64_ROOT}/src/libtools/hbreak.c"
     "${BOX64_ROOT}/src/steamwebhelper.c"
     "${BOX64_ROOT}/src/tools/bitutils.c"
     "${BOX64_ROOT}/src/tools/box64stack.c"
@@ -490,11 +510,12 @@ set(ELFLOADER_SRC
     "${BOX64_ROOT}/src/tools/dynacache.c"
     "${BOX64_ROOT}/src/tools/wine_tools.c"
     "${BOX64_ROOT}/src/tools/pe_tools.c"
+    "${BOX64_ROOT}/src/tools/volatile_fences.c"
     "${BOX64_ROOT}/src/wrapped/generated/wrapper.c"
 )
 if(NOT STATICBUILD)
     list(APPEND ELFLOADER_SRC
-        "${BOX64_ROOT}/src/mallochook.c"
+        "${BOX64_ROOT}/src/guestalloc.c"
         "${BOX64_ROOT}/src/steam.c"
         "${BOX64_ROOT}/src/libtools/sdl1rwops.c"
         "${BOX64_ROOT}/src/libtools/sdl2rwops.c"
@@ -887,6 +908,17 @@ if(TERMUX)
     )
 endif()
 
+if(NOT STATICBUILD AND (ARM_DYNAREC OR RV64_DYNAREC OR LARCH64_DYNAREC))
+    list(APPEND WRAPPEDS "${BOX64_ROOT}/src/wrapped/wrappedlibpython.c")
+    set(LIBPYTHON_SUPPORT_SRC
+        "${BOX64_ROOT}/libbox64/src/libpython_slots.c"
+        "${BOX64_ROOT}/libbox64/src/libpython_va.c"
+        "${BOX64_ROOT}/libbox64/src/libpython_varargs.c"
+        "${BOX64_ROOT}/libbox64/src/libpython_tramp.S")
+    set_source_files_properties(${LIBPYTHON_SUPPORT_SRC} PROPERTIES COMPILE_OPTIONS "${CFLAGS}")
+    set_source_files_properties("${BOX64_ROOT}/src/librarian/library.c" PROPERTIES COMPILE_DEFINITIONS HAVE_WRAPPED_LIBPYTHON)
+endif()
+
 # If BOX64_ROOT contains a ".c", the build breaks...
 string(REPLACE ".c" "_private.h" MODROOT ${BOX64_ROOT})
 set(WRAPPEDS_HEAD "${BOX64_ROOT}/src/wrapped/wrappedd3dadapter9_genvate.h")
@@ -1030,6 +1062,7 @@ if(DYNAREC)
         "${BOX64_ROOT}/src/dynarec/dynarec_native_functions.c"
         "${BOX64_ROOT}/src/dynarec/dynacache_reloc.c"
         "${BOX64_ROOT}/src/dynarec/dynacache_compress.c"
+        "${BOX64_ROOT}/src/tools/tbb.c"
         "${BOX64_ROOT}/src/emu/x64test.c"
     )
 endif()
@@ -1103,6 +1136,7 @@ if(RV64_DYNAREC)
         "${BOX64_ROOT}/src/dynarec/rv64/rv64_printer.c"
         "${BOX64_ROOT}/src/dynarec/rv64/dynarec_rv64_jmpnext.c"
         "${BOX64_ROOT}/src/dynarec/rv64/dynarec_rv64_consts.c"
+        "${BOX64_ROOT}/src/dynarec/rv64/rv64_mov_imm.c"
         "${BOX64_ROOT}/src/dynarec/rv64/updateflags_rv64.c"
         )
     set(DYNAREC_ASM
@@ -1115,6 +1149,7 @@ if(RV64_DYNAREC)
 
     set(DYNAREC_PASS
     "${BOX64_ROOT}/src/dynarec/rv64/dynarec_rv64_helper.c"
+    "${BOX64_ROOT}/src/dynarec/rv64/dynarec_rv64_simd.c"
     "${BOX64_ROOT}/src/dynarec/rv64/updateflags_rv64_pass.c"
     "${BOX64_ROOT}/src/dynarec/rv64/dynarec_rv64_emit_tests.c"
     "${BOX64_ROOT}/src/dynarec/rv64/dynarec_rv64_emit_math.c"
@@ -1126,6 +1161,10 @@ if(RV64_DYNAREC)
     "${BOX64_ROOT}/src/dynarec/rv64/dynarec_rv64_00_2.c"
     "${BOX64_ROOT}/src/dynarec/rv64/dynarec_rv64_00_3.c"
     "${BOX64_ROOT}/src/dynarec/rv64/dynarec_rv64_0f.c"
+    "${BOX64_ROOT}/src/dynarec/rv64/dynarec_rv64_0f_0.c"
+    "${BOX64_ROOT}/src/dynarec/rv64/dynarec_rv64_0f_1.c"
+    "${BOX64_ROOT}/src/dynarec/rv64/dynarec_rv64_0f_2.c"
+    "${BOX64_ROOT}/src/dynarec/rv64/dynarec_rv64_0f_3.c"
     "${BOX64_ROOT}/src/dynarec/rv64/dynarec_rv64_0f_vector.c"
     "${BOX64_ROOT}/src/dynarec/rv64/dynarec_rv64_66.c"
     "${BOX64_ROOT}/src/dynarec/rv64/dynarec_rv64_d8.c"
@@ -1320,7 +1359,16 @@ if(DYNAREC)
     endif()
 endif()
 
+set(BOX64_SUPPORT_SRC
+    "${BOX64_ROOT}/src/os/emit_signals_linux.c"
+    "${BOX64_ROOT}/src/librarian/library.c")
+
 set_source_files_properties(${OS_LINUX_SRC} ${ELFLOADER_SRC} ${INTERPRETER} ${WRAPPEDS} ${WRAPPEDS32} PROPERTIES COMPILE_OPTIONS "${CFLAGS}")
+
+set_source_files_properties(${BOX64_SUPPORT_SRC} PROPERTIES COMPILE_OPTIONS "${CFLAGS}")
+if(LIBBOX64)
+    set_source_files_properties("${BOX64_ROOT}/libbox64/src/libbox64.c" PROPERTIES COMPILE_OPTIONS "${CFLAGS}")
+endif()
 
 # creates git_head.h
 if(DYNAREC)
@@ -1345,13 +1393,50 @@ add_dependencies(generate_git_head_target functions_list)
 
 add_library(interpreter OBJECT ${INTERPRETER})
 
-add_library(mainobj OBJECT ${OS_LINUX_SRC} ${ELFLOADER_SRC} ${WRAPPEDS} ${WRAPPEDS32})
+add_library(box64_support OBJECT ${BOX64_SUPPORT_SRC})
+add_dependencies(box64_support WRAPPERS)
+if(BOX32)
+    add_dependencies(box64_support WRAPPERS32)
+endif()
+
+if(LIBBOX64)
+    add_library(libbox64_support OBJECT
+        ${BOX64_SUPPORT_SRC}
+        "${BOX64_ROOT}/libbox64/src/libbox64.c")
+    target_compile_definitions(libbox64_support PRIVATE LIBBOX64)
+    add_dependencies(libbox64_support WRAPPERS)
+    if(BOX32)
+        add_dependencies(libbox64_support WRAPPERS32)
+    endif()
+endif()
+
+add_library(mainobj OBJECT ${OS_LINUX_SRC} ${ELFLOADER_SRC} ${WRAPPEDS} ${WRAPPEDS32} ${LIBPYTHON_SUPPORT_SRC})
 add_dependencies(mainobj generate_git_head_target)
 add_dependencies(mainobj generate_dynacache_hashes)
 
+if(LIBBOX64)
+    add_library(libbox64 SHARED)
+    target_link_libraries(libbox64 mainobj libbox64_support)
+    add_dependencies(libbox64 WRAPPERS)
+    if(BOX32)
+        add_dependencies(libbox64 WRAPPERS32)
+    endif()
+    target_link_libraries(libbox64 c m dl pthread resolv util rt)
+    if(DYNAREC)
+        target_link_libraries(libbox64 dynarec)
+    endif()
+    target_link_libraries(libbox64 interpreter)
+    target_link_options(libbox64 PRIVATE -Wl,--no-as-needed -Wl,--export-dynamic)
+    set_target_properties(libbox64 PROPERTIES
+        OUTPUT_NAME "box64"
+        PREFIX "lib"
+        SUFFIX ".so"
+    )
+endif()
+
 if(NOT NOBOX64)
-    add_executable(${BOX64})
-    target_link_libraries(${BOX64} mainobj)
+    add_executable(${BOX64} "${BOX64_ROOT}/src/main.c")
+    target_link_libraries(${BOX64} mainobj box64_support)
     set_target_properties(${BOX64} PROPERTIES ENABLE_EXPORTS ON)
     add_dependencies(${BOX64} WRAPPERS)
     if(BOX32)
@@ -1378,6 +1463,8 @@ if(NOT NOBOX64)
         target_link_libraries(${BOX64} dynarec)
     endif()
     target_link_libraries(${BOX64} interpreter)
+
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/MuslCompatLibs.cmake)
 
     if(${CMAKE_VERSION} VERSION_LESS "3.13")
         if(NOT NOLOADADDR)
@@ -1526,6 +1613,14 @@ if(NOT _x86 AND NOT _x86_64 AND NOT NOBOX64)
      install(PROGRAMS ${CMAKE_SOURCE_DIR}/system/box64-python DESTINATION bin)
      install(FILES ${CMAKE_SOURCE_DIR}/system/sitecustomize.py DESTINATION share/box64)
     endif()
+    if(LIBBOX64)
+     install(TARGETS libbox64 LIBRARY DESTINATION lib)
+     install(FILES
+      ${CMAKE_SOURCE_DIR}/libbox64/system/libbox64.py
+      ${CMAKE_SOURCE_DIR}/libbox64/system/libbox64_ctypes.py
+      ${CMAKE_SOURCE_DIR}/libbox64/system/libbox64_importer.py
+      DESTINATION share/box64)
+    endif()
   else()
    install(TARGETS ${BOX64} RUNTIME DESTINATION ${TERMUX_PATH}/usr/bin)
     if(NOT NO_LIB_INSTALL)
@@ -1557,6 +1652,9 @@ if(NOT _x86 AND NOT _x86_64 AND NOT NOBOX64)
 
   endif()
   set(INSTALL_PATH "/usr/lib/box64-x86_64-linux-gnu")
+  if(NOT NO_LIB_INSTALL AND NOT TERMUX AND NOT ANDROID)
+    install(FILES ${CMAKE_SOURCE_DIR}/x64lib/libwemeet_unlock_shim.so.1 DESTINATION ${INSTALL_PATH})
+  endif()
   if(NOT NO_LIB_INSTALL)
 	if(NOT TERMUX AND NOT ANDROID)
         install(FILES ${CMAKE_SOURCE_DIR}/x64lib/libstdc++.so.5 DESTINATION ${INSTALL_PATH})
@@ -1638,7 +1736,7 @@ if(BUNDLE_X86_LIBS)
     install(CODE "
         message(STATUS \"Installing the x86 and x86_64 libraries bundle\")
         execute_process(
-            COMMAND \"${BOX64_ROOT}/box64-bundle-x86-libs.sh\" --install
+            COMMAND \"${BOX64_ROOT}/x86-libs-bundle/box64-bundle-x86-libs.sh\" --install
             WORKING_DIRECTORY \"${BOX64_ROOT}\"
             RESULT_VARIABLE BUNDLE_X86_LIBS_RESULT)
         if(NOT BUNDLE_X86_LIBS_RESULT EQUAL 0)
@@ -1649,6 +1747,15 @@ endif()
 string(REPLACE ";" "," DYNAREC_ASM_STR "${DYNAREC_ASM}")
 string(REPLACE ";" "," DYNAREC_PASS_STR "${DYNAREC_PASS}")
 string(REPLACE ";" "," INTERPRETER_STR "${INTERPRETER}")
+
+if(WOA)
+    if(NOT WOW64 AND NOT ARM64EC)
+        message(FATAL_ERROR "WOA requires ARM64EC or WOW64")
+    endif()
+    if(WOW64 AND NOT ARM_DYNAREC)
+        message(FATAL_ERROR "Building native WOWBox64 requires ARM_DYNAREC")
+    endif()
+endif()
 
 if(WOW64 AND ARM_DYNAREC)
     include(ExternalProject)
@@ -1661,6 +1768,7 @@ if(WOW64 AND ARM_DYNAREC)
             -DDYNAREC_ASM_STR=${DYNAREC_ASM_STR}
             -DINTERPRETER_STR=${INTERPRETER_STR}
             -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+            -DWOA=${WOA}
         INSTALL_COMMAND ""
         TEST_COMMAND ""
         BUILD_ALWAYS ON
@@ -1675,8 +1783,10 @@ if(ARM64EC)
         SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/wine/box64ec"
         CMAKE_ARGS
             -DCMAKE_TOOLCHAIN_FILE=${CMAKE_CURRENT_SOURCE_DIR}/wine/toolchain_mingw_arm64ec.cmake
+            -DDYNAREC_PASS_STR=${DYNAREC_PASS_STR}
             -DINTERPRETER_STR=${INTERPRETER_STR}
             -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+            -DWOA=${WOA}
         INSTALL_COMMAND ""
         TEST_COMMAND ""
         BUILD_ALWAYS ON

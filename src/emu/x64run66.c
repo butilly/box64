@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#define _GNU_SOURCE
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -105,6 +104,13 @@ uintptr_t Run66(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
         break;
 
     case 0x0F:                              /* more opcdes */
+        if(!rex.rep && (PK(0) == 0x00 || PK(0) == 0x02 || PK(0) == 0x03)) {
+            #ifdef TEST_INTERPRETER
+            return Test0F(test, rex, addr, step);
+            #else
+            return Run0F(emu, rex, addr, step);
+            #endif
+        }
         switch(rex.rep) {
             case 0:
                 #ifdef TEST_INTERPRETER
@@ -753,10 +759,12 @@ uintptr_t Run66(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
             case 6:                 /* DIV Ew */
                 GETEW(0);
                 div16(emu, EW->word[0]);
+                CHECK_DIV0(emu);
                 break;
             case 7:                 /* IDIV Ew */
                 GETEW(0);
                 idiv16(emu, EW->word[0]);
+                CHECK_DIV0(emu);
                 break;
         }
         break;

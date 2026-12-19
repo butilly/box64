@@ -232,21 +232,11 @@ uintptr_t dynarec64_D9(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
 
         case 0xE8:
             INST_NAME("FLD1");
-            if(ninst<dyn->size+2 && (dyn->insts[ninst+1].pred_sz==1) && (dyn->insts[ninst+2].pred_sz==1)
-                && PK(0)==0xD9 && PK(1)==0xE8
-                && PK(2)==0xD9 && PK(3)==0xF3
-            ) {
-                MESSAGE(LOG_DUMP, "Hack for FLD1 FLD1 FPATAN");
-                X87_PUSH_OR_FAIL(v1, dyn, ninst, x1, (BOX64ENV(dynarec_x87double)==1)?NEON_CACHE_ST_D:NEON_CACHE_ST_F);
-                FTABLE64(v1, PI/4.0);
-                addr+=4;
+            X87_PUSH_OR_FAIL(v1, dyn, ninst, x1, (BOX64ENV(dynarec_x87double)==1)?NEON_CACHE_ST_D:NEON_CACHE_ST_F);
+            if(ST_IS_F(0)) {
+                FMOVS_8(v1, 0b01110000);
             } else {
-                X87_PUSH_OR_FAIL(v1, dyn, ninst, x1, (BOX64ENV(dynarec_x87double)==1)?NEON_CACHE_ST_D:NEON_CACHE_ST_F);
-                if(ST_IS_F(0)) {
-                    FMOVS_8(v1, 0b01110000);
-                } else {
-                    FMOVD_8(v1, 0b01110000);
-                }
+                FMOVD_8(v1, 0b01110000);
             }
             break;
         case 0xE9:
@@ -335,12 +325,41 @@ uintptr_t dynarec64_D9(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
             break;
         case 0xF4:
             INST_NAME("FXTRACT");
-            MESSAGE(LOG_DUMP, "Need Optimization (FXTRACT)\n");
-            X87_PUSH_EMPTY_OR_FAIL(dyn, ninst, 0);
-            i1 = x87_stackcount(dyn, ninst, x1);
-            x87_forget(dyn, ninst, x1, x2, 1);
-            CALL(const_native_fxtract, -1);
-            x87_unstackcount(dyn, ninst, x1, i1);
+            X87_PUSH_OR_FAIL(v2, dyn, ninst, x1, NEON_CACHE_ST_D);
+            v1 = x87_get_st(dyn, ninst, x1, x2, 1, NEON_CACHE_ST_D);
+            FMOVxD(x1, v1);
+            UBFXx(x2, x1, 52, 11);
+            SUBw_U12(x3, x2, 1);
+            CMPSw_U12(x3, 2046);
+            B_MARK(cCS);
+            SUBw_U12(x2, x2, 1023);
+            MARK2;
+            MOVZw(x3, 1023);
+            BFIx(x1, x3, 52, 11);
+            FMOVDx(v2, x1);
+            SCVTFDw(v1, x2);
+            B_NEXT_nocond;
+            MARK;
+            FMOVD(v2, v1);
+            FCMPD(v1, v1);
+            B_NEXT(cVS);
+            CBNZw_MARK3(x2);
+            FCMPD_0(v1);
+            B_MARK3(cEQ);
+            UBFXx(x3, x1, 0, 52);
+            CLZx(x4, x3);
+            SUBw_U12(x2, x4, 11);
+            LSLx_REG(x3, x3, x2);
+            BFXILx(x1, x3, 0, 52);
+            MOV32w(x4, -1022);
+            SUBw_REG(x2, x4, x2);
+            B_MARK2_nocond;
+            MARK3;
+            MOVZx_LSL(x3, 0x7ff0, 48);
+            MOVZx_LSL(x4, 0xfff0, 48);
+            CMPSw_U12(x2, 0);
+            CSELx(x2, x4, x3, cEQ);
+            FMOVDx(v1, x2);
             break;
         case 0xF5:
             INST_NAME("FPREM1");
@@ -382,20 +401,23 @@ uintptr_t dynarec64_D9(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
             }
             break;
         case 0xF6:
-            INST_NAME("FDECSTP");
-            BARRIER(BARRIER_FLOAT);
-            LDRw_U12(x2, xEmu, offsetof(x64emu_t, top));
-            SUBw_U12(x2, x2, 1);
-            ANDw_mask(x2, x2, 0, 2);    //mask=7
-            STRw_U12(x2, xEmu, offsetof(x64emu_t, top));
-            break;
         case 0xF7:
-            INST_NAME("FINCSTP");
+            INST_NAME((nextop == 0xF6) ? "FDECSTP" : "FINCSTP");
             BARRIER(BARRIER_FLOAT);
             LDRw_U12(x2, xEmu, offsetof(x64emu_t, top));
-            ADDw_U12(x2, x2, 1);
+            if (nextop == 0xF6)
+                SUBw_U12(x2, x2, 1);
+            else
+                ADDw_U12(x2, x2, 1);
             ANDw_mask(x2, x2, 0, 2);    //mask=7
             STRw_U12(x2, xEmu, offsetof(x64emu_t, top));
+            LDRH_U12(x2, xEmu, offsetof(x64emu_t, fpu_tags));
+            ORRw_REG_LSL(x2, x2, x2, 16);
+            LSRw_IMM(x2, x2, (nextop == 0xF6) ? 14 : 2);
+            STRH_U12(x2, xEmu, offsetof(x64emu_t, fpu_tags));
+            LDRH_U12(x2, xEmu, offsetof(x64emu_t, sw));
+            BFCw(x2, 9, 1);
+            STRH_U12(x2, xEmu, offsetof(x64emu_t, sw));
             break;
         case 0xF8:
             INST_NAME("FPREM");
@@ -484,19 +506,31 @@ uintptr_t dynarec64_D9(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
         case 0xFC:
             INST_NAME("FRNDINT");
             v1 = x87_get_st(dyn, ninst, x1, x2, 0, X87_ST0);
-            u8 = x87_setround(dyn, ninst, x1, x2, x3);
-            if(ST_IS_F(0)) {
-                FRINTIS(v1, v1);
-            } else {
-                FRINTID(v1, v1);
-            }
-            x87_restoreround(dyn, ninst, u8);
+            emit_x87_round_value(dyn, ninst, v1, v1, ST_IS_F(0));
             break;
         case 0xFD:
             INST_NAME("FSCALE");
-            MESSAGE(LOG_DUMP, "Need Optimization (FSCALE)\n");
             v1 = x87_get_st(dyn, ninst, x1, x2, 0, NEON_CACHE_ST_D);
             v2 = x87_get_st(dyn, ninst, x1, x2, 1, NEON_CACHE_ST_D);
+            CHECK_DFNONE(1);
+            FMOVxD(x1, v1);
+            UBFXx(x2, x1, 52, 11);
+            SUBw_U12(x4, x2, 1);
+            CMPSw_U12(x4, 2046);
+            B_MARK(cCS);
+            FMOVxD(x3, v2);
+            UBFXx(x3, x3, 52, 11);
+            CMPSw_U12(x3, 1023 + 11);
+            B_MARK(cCS);
+            FCVTZSwD(x3, v2);
+            ADDw_REG(x2, x2, x3);
+            SUBw_U12(x4, x2, 1);
+            CMPSw_U12(x4, 2046);
+            B_MARK(cCS);
+            BFIx(x1, x2, 52, 11);
+            FMOVDx(v1, x1);
+            B_MARK2_nocond;
+            MARK;
             if(!BOX64ENV(dynarec_fastround))
                 u8 = x87_setround(dyn, ninst, x1, x2, x4);
             else
@@ -504,6 +538,7 @@ uintptr_t dynarec64_D9(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
             CALL_D(const_direct_fscale, v1, v1, v2, u8, -1);
             if(!BOX64ENV(dynarec_fastround))
                 x87_restoreround(dyn, ninst, u8);
+            MARK2;
             break;
         case 0xFE:
             INST_NAME("FSIN");

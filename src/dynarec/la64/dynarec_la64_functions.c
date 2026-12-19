@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -136,6 +135,7 @@ int fpu_get_reg_ymm(dynarec_la64_t* dyn, int t, int ymm)
 // Reset fpu regs counter
 static void fpu_reset_reg_lsxcache(lsxcache_t* lsx)
 {
+    lsx->upper_clear_pending = 0;
     for (int i = 0; i < 24; ++i) {
         lsx->fpuused[i] = 0;
         lsx->lsxcache[i].v = 0;
@@ -145,6 +145,7 @@ static void fpu_reset_reg_lsxcache(lsxcache_t* lsx)
 void fpu_reset_reg(dynarec_la64_t* dyn)
 {
     fpu_reset_reg_lsxcache(&dyn->lsx);
+    for (int i = 0; i < 24; ++i) dyn->lsx.olds[i].v = 0;
 }
 
 
@@ -436,6 +437,10 @@ void lsxcacheUnwind(lsxcache_t* cache)
                 cache->lsxcache[i].v = 0;
         cache->news = 0;
     }
+    // restore the entries this opcode changed or removed
+    for (int i = 0; i < 24; ++i)
+        if (cache->olds[i].v)
+            cache->lsxcache[i] = cache->olds[i];
     if (cache->stack_push) {
         // unpush
         for (int j = 0; j < 24; ++j) {
@@ -629,7 +634,7 @@ void inst_name_pass3(dynarec_native_t* dyn, int ninst, const char* name, rex_t r
     }
     if (!dyn->need_dump && !BOX64ENV(dynarec_gdbjit) && !BOX64ENV(dynarec_perf_map)) return;
 
-    static char buf[4096];
+    static __thread char buf[4096];
     int length = sprintf(buf, "barrier=%d state=%d/%s(%s->%s), set=%X/%X, use=%X, need=%X/%X, fuse=%d/%d, sm=%d(%d/%d)",
         dyn->insts[ninst].x64.barrier,
         dyn->insts[ninst].x64.state_flags,
@@ -688,10 +693,10 @@ void inst_name_pass3(dynarec_native_t* dyn, int ninst, const char* name, rex_t r
             (void*)(dyn->native_start + dyn->insts[ninst].address), dyn->insts[ninst].size / 4, ninst, buf, (dyn->need_dump > 1) ? "\e[m" : "");
     }
     if (BOX64ENV(dynarec_gdbjit)) {
-        static char buf2[512];
+        static __thread char buf2[4096 + 64];
         if (BOX64ENV(dynarec_gdbjit) > 1) {
-            sprintf(buf2, "; %d: %d opcodes, %s", ninst, dyn->insts[ninst].size / 4, buf);
-            dyn->gdbjit_block = GdbJITBlockAddLine(dyn->gdbjit_block, (dyn->native_start + dyn->insts[ninst].address), buf2);
+            snprintf(buf2, sizeof(buf2), "; %d: %d opcodes, %.*s", ninst, dyn->insts[ninst].size / 4, (int)sizeof(buf2) - 64, buf);
+            GdbJITBlockAddText(dyn->gdbjit_block, buf2);
         }
         zydis_dec_t* dec = rex.is32bits ? my_context->dec32 : my_context->dec;
         const char* inst_name = name;
@@ -1034,8 +1039,19 @@ void propagateFpuBarrier(dynarec_la64_t* dyn)
 
 enum {
     UPPER_LIVENESS_VECTOR_SHIFT = 16,
-    UPPER_PENDING_YMM_SHIFT = 16,
 };
+
+static uint16_t transferXmmCopyMaterialization(uint16_t incoming, uint16_t written, const vector_liveness_t* liveness)
+{
+    uint16_t outgoing = incoming | written;
+    if (liveness->xmm_copy_dst) {
+        uint16_t dst_bit = 1u << (liveness->xmm_copy_dst - 1);
+        outgoing &= (uint16_t)~dst_bit;
+        if (incoming & (1u << liveness->xmm_copy_src))
+            outgoing |= dst_bit;
+    }
+    return outgoing;
+}
 
 static vector_upper_t transferXmmCopyLiveness(vector_upper_t live_out, const vector_liveness_t* liveness)
 {
@@ -1123,29 +1139,34 @@ static int tryApplyPreloadCache(dynarec_la64_t* dyn, int first, int last, int re
 
     lsx_cache_t first_cache = dyn->insts[first_use].lsx.lsxcache[reg];
     if (first_cache.n != reg) return 0;
+    int dirty = 0;
     if (ymm) {
         if (first_cache.t != LSX_CACHE_YMMR && first_cache.t != LSX_CACHE_YMMW)
             return 0;
+        dirty = first_cache.t == LSX_CACHE_YMMW;
     } else if (first_cache.t != LSX_CACHE_XMMR && first_cache.t != LSX_CACHE_XMMW) {
         return 0;
+    } else {
+        dirty = first_cache.t == LSX_CACHE_XMMW;
     }
 
     for (int i = first; i < first_use; ++i) {
         lsxcache_t* cache = &dyn->insts[i].lsx;
-        cache->lsxcache[reg].t = ymm ? LSX_CACHE_YMMR : LSX_CACHE_XMMR;
+        cache->lsxcache[reg].t = ymm ? (dirty ? LSX_CACHE_YMMW : LSX_CACHE_YMMR) : (dirty ? LSX_CACHE_XMMW : LSX_CACHE_XMMR);
         cache->lsxcache[reg].n = reg;
         cache->fpuused[reg] = 1;
         cache->news &= ~(1u << reg);
+        cache->olds[reg].v = 0;
         if (ymm) {
             cache->ssecache[reg].v = -1;
             cache->avxcache[reg].reg = reg;
             cache->avxcache[reg].upper_zero_pending = 0;
-            cache->avxcache[reg].write = 0;
+            cache->avxcache[reg].write = dirty;
             if (!cache->avxcache[reg].v) cache->avxcache[reg].write = 1;
         } else {
             cache->avxcache[reg].v = -1;
             cache->ssecache[reg].reg = reg;
-            cache->ssecache[reg].write = 0;
+            cache->ssecache[reg].write = dirty;
             if (!cache->ssecache[reg].v) cache->ssecache[reg].write = 1;
         }
     }
@@ -1181,6 +1202,7 @@ static void addSSEPreload(dynarec_la64_t* dyn, int last, int first, uint32_t pre
 
 void updatePreloads(dynarec_la64_t* dyn)
 {
+    propagate_nodf(dyn);
     if (!dyn->use_xmm && !dyn->use_ymm)
         return;
     for (int first = 0; first < dyn->size; ++first) {
@@ -1245,16 +1267,15 @@ void updateUpperLiveness(dynarec_la64_t* dyn)
         return;
 
     size_t live_size = (size_t)n * sizeof(uint64_t);
-    size_t pending_size = (size_t)n * sizeof(uint32_t);
+    size_t materialized_size = (size_t)n * sizeof(uint64_t);
     size_t work_size = (size_t)n * sizeof(int);
     size_t list_size = (size_t)n * sizeof(uint8_t);
-    void* buffer = calloc(1, 2 * live_size + pending_size + work_size + list_size);
+    void* buffer = calloc(1, live_size + materialized_size + work_size + list_size);
     if (!buffer)
         return;
     uint64_t* live_in = (uint64_t*)buffer;
-    uint64_t* live_out = (uint64_t*)((char*)live_in + live_size);
-    uint32_t* pending_in = (uint32_t*)((char*)live_out + live_size);
-    int* work = (int*)((char*)pending_in + pending_size);
+    uint64_t* materialized_out = (uint64_t*)((char*)live_in + live_size);
+    int* work = (int*)((char*)materialized_out + materialized_size);
     uint8_t* on_list = (uint8_t*)((char*)work + work_size);
 
     int sp = 0;
@@ -1264,38 +1285,42 @@ void updateUpperLiveness(dynarec_la64_t* dyn)
             on_list[i] = 1;
         }
     }
-    // backward analysis
+    // Propagate liveness backward and possible materialization forward.
     while (sp > 0) {
         int i = work[--sp];
         on_list[i] = 0;
-        const instruction_la64_t* inst = &dyn->insts[i];
-        if (!inst->x64.alive)
-            continue;
+        instruction_la64_t* inst = &dyn->insts[i];
+        uint64_t materialized_in = i ? 0 : UINT64_MAX;
+        for (int p = 0; p < inst->pred_sz; ++p)
+            materialized_in |= materialized_out[inst->pred[p]];
+        vector_upper_t vector_materialized_in = {.raw = materialized_in >> UPPER_LIVENESS_VECTOR_SHIFT};
+
         uint64_t combined_out = 0;
-        if (inst->x64.has_next && i + 1 < n && dyn->insts[i + 1].x64.alive)
+        int next = inst->x64.has_next && i + 1 < n && dyn->insts[i + 1].x64.alive;
+        int jump = inst->x64.jmp ? inst->x64.jmp_insts : -1;
+        int internal_jump = jump >= 0 && jump < n;
+        if (next)
             combined_out |= live_in[i + 1];
         if (inst->x64.jmp) {
-            if (inst->x64.jmp_insts >= 0 && inst->x64.jmp_insts < n)
-                combined_out |= live_in[inst->x64.jmp_insts];
+            if (internal_jump)
+                combined_out |= live_in[jump];
             else
                 combined_out = UINT64_MAX;
         }
-        int has_internal_jump = inst->x64.jmp && inst->x64.jmp_insts >= 0 && inst->x64.jmp_insts < n;
-        if ((inst->x64.has_next && i == n - 1) || (!inst->x64.has_next && !has_internal_jump))
+        if ((inst->x64.has_next && i == n - 1) || (!inst->x64.has_next && !internal_jump))
             combined_out = UINT64_MAX;
-        live_out[i] = combined_out;
 
         uint16_t gpr_live_out = (uint16_t)combined_out;
         uint16_t gpr_live_in = inst->up32_read | (gpr_live_out & (uint16_t)~inst->up32_write64);
+        vector_liveness_t* liveness = &inst->vector_liveness;
+        liveness->live.raw = combined_out >> UPPER_LIVENESS_VECTOR_SHIFT;
         vector_upper_t vector_live_in = {0};
         if ((inst->x64.barrier & BARRIER_FLOAT) || inst->x64.has_callret || inst->fpupurge || inst->host_call) {
             vector_live_in.xmm_lane1 = 0xFFFF;
             vector_live_in.xmm_lanes23 = 0xFFFF;
             vector_live_in.ymm_upper = 0xFFFF;
         } else {
-            const vector_liveness_t* liveness = &inst->vector_liveness;
-            vector_upper_t vector_live_out = {.raw = combined_out >> UPPER_LIVENESS_VECTOR_SHIFT};
-            vector_live_out = transferXmmCopyLiveness(vector_live_out, liveness);
+            vector_upper_t vector_live_out = transferXmmCopyLiveness(liveness->live, liveness);
             vector_live_in.raw = liveness->use.raw | (vector_live_out.raw & ~liveness->def.raw);
             uint16_t touched = inst->lsx.xmm_used | inst->lsx.ymm_used;
             uint16_t untracked = touched & (uint16_t)~liveness->xmm_tracked;
@@ -1305,6 +1330,10 @@ void updateUpperLiveness(dynarec_la64_t* dyn)
                 vector_live_in.xmm_lane1 = 0xFFFF;
                 vector_live_in.xmm_lanes23 = 0xFFFF;
             }
+        }
+        if (inst->pred_sz > 1 || (!i && inst->pred_sz)) {
+            gpr_live_in |= (uint16_t)materialized_in;
+            vector_live_in.raw |= vector_materialized_in.raw;
         }
         uint64_t combined_in = gpr_live_in | (vector_live_in.raw << UPPER_LIVENESS_VECTOR_SHIFT);
         if (combined_in != live_in[i]) {
@@ -1317,61 +1346,34 @@ void updateUpperLiveness(dynarec_la64_t* dyn)
                 }
             }
         }
-    }
+        inst->up32_skip = inst->up32_write32 & (uint16_t)~gpr_live_out;
+        // At convergence a clear is pending on every incoming path or none.
+        inst->up32_pending = (uint16_t)~materialized_in;
+        liveness->pending.raw = ~materialized_in >> UPPER_LIVENESS_VECTOR_SHIFT;
 
-    for (int i = 0; i < n; ++i) {
-        instruction_la64_t* inst = &dyn->insts[i];
-        inst->up32_skip = inst->up32_write32 & (uint16_t)~live_out[i];
-        inst->vector_liveness.live.raw = live_out[i] >> UPPER_LIVENESS_VECTOR_SHIFT;
-    }
-
-    memset(on_list, 0, list_size);
-    sp = 0;
-    for (int i = 0; i < n; ++i) {
-        if (dyn->insts[i].x64.alive) {
-            work[sp++] = i;
-            on_list[i] = 1;
-        }
-    }
-    // forward analysis
-
-    // This is intentionally a may analysis. At a merge, adjust_arch cannot tell
-    // which path supplied a deferred zero, so raw signal state can be ambiguous.
-    while (sp > 0) {
-        int i = work[--sp];
-        on_list[i] = 0;
-        instruction_la64_t* inst = &dyn->insts[i];
-        if (!inst->x64.alive)
-            continue;
-
-        uint32_t merged_pending = 0;
-        for (int p = 0; p < inst->pred_sz; ++p) {
-            int j = inst->pred[p];
-            const instruction_la64_t* pred = &dyn->insts[j];
-            uint16_t ymm_write = pred->vector_liveness.def.ymm_upper;
-            uint16_t ymm_dead = (uint16_t)~pred->vector_liveness.live.ymm_upper;
-            uint32_t kill = pred->up32_write64 | ((uint32_t)ymm_write << UPPER_PENDING_YMM_SHIFT);
-            uint32_t deferred_zero = pred->up32_skip | ((uint32_t)(pred->vector_liveness.ymm_zero & ymm_dead) << UPPER_PENDING_YMM_SHIFT);
-            merged_pending |= (pending_in[j] & ~kill) | deferred_zero;
-        }
-        if (merged_pending != pending_in[i]) {
-            pending_in[i] = merged_pending;
-            if (inst->x64.has_next && i + 1 < n && dyn->insts[i + 1].x64.alive && !on_list[i + 1]) {
+        vector_upper_t vector_deferred = {.raw = liveness->zero.raw & ~liveness->live.raw};
+        // A single-precision scalar write can omit the clear only if both regions are dead.
+        vector_deferred.xmm_lane1 &= ~liveness->live.xmm_lanes23;
+        vector_deferred.xmm_lanes23 &= ~(liveness->zero.xmm_lane1 & liveness->live.xmm_lane1);
+        vector_upper_t vector_materialized_out = {.raw = vector_materialized_in.raw | liveness->def.raw};
+        vector_materialized_out.xmm_lane1 = transferXmmCopyMaterialization(
+            vector_materialized_in.xmm_lane1, liveness->def.xmm_lane1, liveness);
+        vector_materialized_out.xmm_lanes23 = transferXmmCopyMaterialization(
+            vector_materialized_in.xmm_lanes23, liveness->def.xmm_lanes23, liveness);
+        uint16_t gpr_materialized_out = ((uint16_t)materialized_in | inst->up32_write64) & (uint16_t)~inst->up32_skip;
+        uint64_t materialized = gpr_materialized_out |
+                                ((vector_materialized_out.raw & ~vector_deferred.raw) << UPPER_LIVENESS_VECTOR_SHIFT);
+        if (materialized != materialized_out[i]) {
+            materialized_out[i] = materialized;
+            if (next && !on_list[i + 1]) {
                 work[sp++] = i + 1;
                 on_list[i + 1] = 1;
             }
-            if (inst->x64.jmp && inst->x64.jmp_insts >= 0 && inst->x64.jmp_insts < n) {
-                int j = inst->x64.jmp_insts;
-                if (dyn->insts[j].x64.alive && !on_list[j]) {
-                    work[sp++] = j;
-                    on_list[j] = 1;
-                }
+            if (internal_jump && dyn->insts[jump].x64.alive && !on_list[jump]) {
+                work[sp++] = jump;
+                on_list[jump] = 1;
             }
         }
-    }
-    for (int i = 0; i < n; ++i) {
-        dyn->insts[i].up32_pending = (uint16_t)pending_in[i];
-        dyn->insts[i].vector_liveness.ymm_pending = (uint16_t)(pending_in[i] >> UPPER_PENDING_YMM_SHIFT);
     }
 
     free(buffer);

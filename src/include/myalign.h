@@ -42,7 +42,7 @@ typedef struct {
 
 #define CREATE_VALIST_FROM_VAARG(STACK, SCRATCH, N) \
   va_list sysv_varargs;                             \
-  sysv_varargs->gp_offset=(6-(((N)<6)?(N):6))*8;    \
+  sysv_varargs->gp_offset=(((N)<6)?(N):6)*8;        \
   sysv_varargs->fp_offset=(6*8);                    \
   sysv_varargs->reg_save_area=(SCRATCH);            \
   sysv_varargs->overflow_arg_area=(STACK);          \
@@ -50,7 +50,8 @@ typedef struct {
     uint64_t *p = (uint64_t*)(SCRATCH);             \
     p[0]=R_RDI; p[1]=R_RSI; p[2]=R_RDX;             \
     p[3]=R_RCX; p[4]=R_R8; p[5]=R_R9;               \
-    memcpy(&p[6], emu->xmm, 8*16);                  \
+    for(int _i=0; _i<8; ++_i)                       \
+      memcpy(&p[6+_i*2], getXMM(emu, _i), 16);      \
   }
 
 #define PREFER_CONVERT_VAARG
@@ -92,7 +93,8 @@ typedef struct  va_list {
     uintptr_t *p = (uintptr_t*)(SCRATCH);                               \
     p[0]=R_RDI; p[1]=R_RSI; p[2]=R_RDX;                                 \
     p[3]=R_RCX; p[4]=R_R8; p[5]=R_R9;                                   \
-    memcpy(&p[6], emu->xmm, 8*16);                                      \
+    for(int _i=0; _i<8; ++_i)                                           \
+      memcpy(&p[6+_i*2], getXMM(emu, _i), 16);                          \
   }
 
 #define PREFER_CONVERT_VAARG
@@ -243,14 +245,14 @@ typedef struct jump_buff_x64_s {
 
 typedef struct __jmp_buf_tag_s {
     jump_buff_x64_t __jmpbuf;
-    int              __mask_was_saved;
+    int             __mask_was_saved;
     #ifdef ANDROID
     union {
-      sigset_t         __saved_mask;
-      sigset64_t         __saved_mask64;
+      sigset_t      __saved_mask;
+      sigset64_t    __saved_mask64;
     };
     #else
-    __sigset_t       __saved_mask;
+    sigset_t        __saved_mask;
     #endif
 } __jmp_buf_tag_t;
 
@@ -327,6 +329,7 @@ typedef struct my_x64_user_s
   unsigned long long int	u_debugreg [8];
 } my_x64_user_t;
 
+extern my_x64_user_t* my_private_x64; // current for this process
 
 /* FTSENT layout difference between x86_64 and other architectures:
  * - On x86_64: nlink_t is 8 bytes

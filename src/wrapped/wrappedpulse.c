@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#define _GNU_SOURCE         /* See feature_test_macros(7) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1334,6 +1333,11 @@ EXPORT void* my_pa_context_set_sink_input_mute(x64emu_t* emu, void* context, uin
 EXPORT void* my_pa_context_set_sink_input_volume(x64emu_t* emu, void* context, uint32_t idx, void* volume, void* cb, void* data)
 {
     return my->pa_context_set_sink_input_volume(context, idx, volume, find_success_context_Fct(cb), data);
+}
+
+EXPORT void* my_pa_context_set_source_output_volume(x64emu_t* emu, void* context, uint32_t idx, void* volume, void* cb, void* data)
+{
+    return my->pa_context_set_source_output_volume(context, idx, volume, find_success_context_Fct(cb), data);
 }
 
 EXPORT void* my_pa_context_get_sink_info_by_index(x64emu_t* emu, void* context, uint32_t idx, void* cb, void* data)

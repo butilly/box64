@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#define _GNU_SOURCE
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -23,10 +22,11 @@
 #include "json.h"
 #include "callback.h"
 #include "bridge.h"
-#include "khash.h"
 #include "wrapper.h"
 #include "alternate.h"
 #include "myalign.h"
+#include "library.h"
+#include "khash.h"
 
 #include "vulkanoverlay.h"
 
@@ -128,188 +128,225 @@ void freeVulkanOverlay(my_vulkanoverlay_t* v)
 #define F11(A, B, N) RunFunctionFmt(my_##A##_fct_##N, B, a, b, c, d, e, f, g, h, i, j, k)
 #define F15(A, B, N) RunFunctionFmt(my_##A##_fct_##N, B, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o)
 
-#define GO_vFp(A, B, N)        static void my_##A##_##N(void* a) {F1(A, SIGFMT(B), N);}
-#define GO_vFpi(A, B, N)       static void my_##A##_##N(void* a, int b) {F2(A, SIGFMT(B), N);}
-#define GO_vFpp(A, B, N)       static void my_##A##_##N(void* a, void* b) {F2(A, SIGFMT(B), N);}
-#define GO_vFpf(A, B, N)       static void my_##A##_##N(void* a, float b) {F2(A, SIGFMT(B), N);}
-#define GO_vFpu(A, B, N)       static void my_##A##_##N(void* a, uint32_t b) {F2(A, SIGFMT(B), N);}
-#define GO_vFpU(A, B, N)       static void my_##A##_##N(void* a, uint64_t b) {F2(A, SIGFMT(B), N);}
-#define GO_vFpip(A, B, N)      static void my_##A##_##N(void* a, int b, void* c) {F3(A, SIGFMT(B), N);}
-#define GO_vFppi(A, B, N)      static void my_##A##_##N(void* a, void* b, int c) {F3(A, SIGFMT(B), N);}
-#define GO_vFppp(A, B, N)      static void my_##A##_##N(void* a, void* b, void* c) {F3(A, SIGFMT(B), N);}
-#define GO_vFpff(A, B, N)      static void my_##A##_##N(void* a, float b, float c) {F3(A, SIGFMT(B), N);}
-#define GO_vFppf(A, B, N)      static void my_##A##_##N(void* a, void* b, float c) {F3(A, SIGFMT(B), N);}
-#define GO_vFpiU(A, B, N)      static void my_##A##_##N(void* a, int b, uint64_t c) {F3(A, SIGFMT(B), N);}
-#define GO_vFpUi(A, B, N)      static void my_##A##_##N(void* a, uint64_t b, int c) {F3(A, SIGFMT(B), N);}
-#define GO_vFppu(A, B, N)      static void my_##A##_##N(void* a, void* b, uint32_t c) {F3(A, SIGFMT(B), N);}
-#define GO_vFppU(A, B, N)      static void my_##A##_##N(void* a, void* b, uint64_t c) {F3(A, SIGFMT(B), N);}
-#define GO_vFpup(A, B, N)      static void my_##A##_##N(void* a, uint32_t b, void* c) {F3(A, SIGFMT(B), N);}
-#define GO_vFpUp(A, B, N)      static void my_##A##_##N(void* a, uint64_t b, void* c) {F3(A, SIGFMT(B), N);}
-#define GO_vFpUf(A, B, N)      static void my_##A##_##N(void* a, uint64_t b, float c) {F3(A, SIGFMT(B), N);}
-#define GO_vFpUU(A, B, N)      static void my_##A##_##N(void* a, uint64_t b, uint64_t c) {F3(A, SIGFMT(B), N);}
-#define GO_vFpUu(A, B, N)      static void my_##A##_##N(void* a, uint64_t b, uint32_t c) {F3(A, SIGFMT(B), N);}
-#define GO_vFpuu(A, B, N)      static void my_##A##_##N(void* a, uint32_t b, uint32_t c) {F3(A, SIGFMT(B), N);}
-#define GO_vFpuW(A, B, N)      static void my_##A##_##N(void* a, uint32_t b, uint16_t c) {F3(A, SIGFMT(B), N);}
-#define GO_vFpipp(A, B, N)     static void my_##A##_##N(void* a, int b, void* c, void* d) {F4(A, SIGFMT(B), N);}
-#define GO_vFpppp(A, B, N)     static void my_##A##_##N(void* a, void* b, void* c, void* d) {F4(A, SIGFMT(B), N);}
-#define GO_vFpfff(A, B, N)     static void my_##A##_##N(void* a, float b, float c, float d) {F4(A, SIGFMT(B), N);}
-#define GO_vFpiup(A, B, N)     static void my_##A##_##N(void* a, int b, uint32_t c, void* d) {F4(A, SIGFMT(B), N);}
-#define GO_vFppLp(A, B, N)     static void my_##A##_##N(void* a, void* b, size_t c, void* d) {F4(A, SIGFMT(B), N);}
-#define GO_vFpupp(A, B, N)     static void my_##A##_##N(void* a, uint32_t b, void* c, void* d) {F4(A, SIGFMT(B), N);}
-#define GO_vFpUpp(A, B, N)     static void my_##A##_##N(void* a, uint64_t b, void* c, void* d) {F4(A, SIGFMT(B), N);}
-#define GO_vFppup(A, B, N)     static void my_##A##_##N(void* a, void* b, uint32_t c, void* d) {F4(A, SIGFMT(B), N);}
-#define GO_vFpppu(A, B, N)     static void my_##A##_##N(void* a, void* b, void* c, uint32_t d) {F4(A, SIGFMT(B), N);}
-#define GO_vFpiUu(A, B, N)     static void my_##A##_##N(void* a, int b, uint64_t c, uint32_t d) {F4(A, SIGFMT(B), N);}
-#define GO_vFpUUi(A, B, N)     static void my_##A##_##N(void* a, uint64_t b, uint64_t c, int d) {F4(A, SIGFMT(B), N);}
-#define GO_vFppUu(A, B, N)     static void my_##A##_##N(void* a, void* b, uint64_t c, uint32_t d) {F4(A, SIGFMT(B), N);}
-#define GO_vFppuu(A, B, N)     static void my_##A##_##N(void* a, void* b, uint32_t c, uint32_t d) {F4(A, SIGFMT(B), N);}
-#define GO_vFpupu(A, B, N)     static void my_##A##_##N(void* a, uint32_t b, void* c, uint32_t d) {F4(A, SIGFMT(B), N);}
-#define GO_vFpuup(A, B, N)     static void my_##A##_##N(void* a, uint32_t b, uint32_t c, void* d) {F4(A, SIGFMT(B), N);}
-#define GO_vFpUup(A, B, N)     static void my_##A##_##N(void* a, uint64_t b, uint32_t c, void* d) {F4(A, SIGFMT(B), N);}
-#define GO_vFpUUp(A, B, N)     static void my_##A##_##N(void* a, uint64_t b, uint64_t c, void* d) {F4(A, SIGFMT(B), N);}
-#define GO_vFpUpu(A, B, N)     static void my_##A##_##N(void* a, uint64_t b, void* c, uint32_t d) {F4(A, SIGFMT(B), N);}
-#define GO_vFpUUu(A, B, N)     static void my_##A##_##N(void* a, uint64_t b, uint64_t c, uint32_t d) {F4(A, SIGFMT(B), N);}
-#define GO_vFpUuu(A, B, N)     static void my_##A##_##N(void* a, uint64_t b, uint32_t c, uint32_t d) {F4(A, SIGFMT(B), N);}
-#define GO_vFpuuu(A, B, N)     static void my_##A##_##N(void* a, uint32_t b, uint32_t c, uint32_t d) {F4(A, SIGFMT(B), N);}
-#define GO_vFpippp(A, B, N)    static void my_##A##_##N(void* a, int b, void* c, void* d, void* e) {F5(A, SIGFMT(B), N);}
-#define GO_vFpuppp(A, B, N)    static void my_##A##_##N(void* a, uint32_t b, void* c, void* d, void* e) {F5(A, SIGFMT(B), N);}
-#define GO_vFpppup(A, B, N)    static void my_##A##_##N(void* a, void* b, void* c, uint32_t d, void* e) {F5(A, SIGFMT(B), N);}
-#define GO_vFpiUUp(A, B, N)    static void my_##A##_##N(void* a, int b, uint64_t c, uint64_t d, void* e) {F5(A, SIGFMT(B), N);}
-#define GO_vFpiUUu(A, B, N)    static void my_##A##_##N(void* a, int b, uint64_t c, uint64_t d, uint32_t e) {F5(A, SIGFMT(B), N);}
-#define GO_vFpupup(A, B, N)    static void my_##A##_##N(void* a, uint32_t b, void* c, uint32_t d, void* e) {F5(A, SIGFMT(B), N);}
-#define GO_vFpuupp(A, B, N)    static void my_##A##_##N(void* a, uint32_t b, uint32_t c, void* d, void* e) {F5(A, SIGFMT(B), N);}
-#define GO_vFpUUUi(A, B, N)    static void my_##A##_##N(void* a, uint64_t b, uint64_t c, uint64_t d, int e) {F5(A, SIGFMT(B), N);}
-#define GO_vFpuUpp(A, B, N)    static void my_##A##_##N(void* a, uint32_t b, uint64_t c, void* d, void* e) {F5(A, SIGFMT(B), N);}
-#define GO_vFppUUp(A, B, N)    static void my_##A##_##N(void* a, void* b, uint64_t c, uint64_t d, void* e) {F5(A, SIGFMT(B), N);}
-#define GO_vFpupUu(A, B, N)    static void my_##A##_##N(void* a, uint32_t b, void* c, uint64_t d, uint32_t e) {F5(A, SIGFMT(B), N);}
-#define GO_vFppUUu(A, B, N)    static void my_##A##_##N(void* a, void* b, uint64_t c, uint64_t d, uint32_t e) {F5(A, SIGFMT(B), N);}
-#define GO_vFpUUUp(A, B, N)    static void my_##A##_##N(void* a, uint64_t b, uint64_t c, uint64_t d, void* e) {F5(A, SIGFMT(B), N);}
-#define GO_vFpuuup(A, B, N)    static void my_##A##_##N(void* a, uint32_t b, uint32_t c, uint32_t d, void* e) {F5(A, SIGFMT(B), N);}
-#define GO_vFpUUup(A, B, N)    static void my_##A##_##N(void* a, uint64_t b, uint64_t c, uint32_t d, void* e) {F5(A, SIGFMT(B), N);}
-#define GO_vFppUuu(A, B, N)    static void my_##A##_##N(void* a, void* b, uint64_t c, uint32_t d, uint32_t e) {F5(A, SIGFMT(B), N);}
-#define GO_vFpUpUu(A, B, N)    static void my_##A##_##N(void* a, uint64_t b, void* c, uint64_t d, uint32_t e) {F5(A, SIGFMT(B), N);}
-#define GO_vFppuuu(A, B, N)    static void my_##A##_##N(void* a, void* b, uint32_t c, uint32_t d, uint32_t e) {F5(A, SIGFMT(B), N);}
-#define GO_vFpuuuu(A, B, N)    static void my_##A##_##N(void* a, uint32_t b, uint32_t c, uint32_t d, uint32_t e) {F5(A, SIGFMT(B), N);}
-#define GO_vFpUuuu(A, B, N)    static void my_##A##_##N(void* a, uint64_t b, uint32_t c, uint32_t d, uint32_t e) {F5(A, SIGFMT(B), N);}
-#define GO_vFpUUUu(A, B, N)    static void my_##A##_##N(void* a, uint64_t b, uint64_t c, uint64_t d, uint32_t e) {F5(A, SIGFMT(B), N);}
-#define GO_vFpUUuu(A, B, N)    static void my_##A##_##N(void* a, uint64_t b, uint64_t c, uint32_t d, uint32_t e) {F5(A, SIGFMT(B), N);}
-#define GO_vFpuiiii(A, B, N)   static void my_##A##_##N(void* a, uint32_t b, int c, int d, int e, int f) {F6(A, SIGFMT(B), N);}
-#define GO_vFpupppp(A, B, N)   static void my_##A##_##N(void* a, uint32_t b, void* c, void* d, void* e, void* f) {F6(A, SIGFMT(B), N);}
-#define GO_vFpppppU(A, B, N)   static void my_##A##_##N(void* a, void* b, void* c, void* d, void* e, uint64_t f) {F6(A, SIGFMT(B), N);}
-#define GO_vFpUipup(A, B, N)   static void my_##A##_##N(void* a, uint64_t b, int c, void* d, uint32_t e, void* f) {F6(A, SIGFMT(B), N);}
-#define GO_vFppupup(A, B, N)   static void my_##A##_##N(void* a, void* b, uint32_t c, void* d, uint32_t e, void* f) {F6(A, SIGFMT(B), N);}
-#define GO_vFpppuup(A, B, N)   static void my_##A##_##N(void* a, void* b, void* c, uint32_t d, uint32_t e, void* f) {F6(A, SIGFMT(B), N);}
-#define GO_vFpuuppp(A, B, N)   static void my_##A##_##N(void* a, uint32_t b, uint32_t c, void* d, void* e, void* f) {F6(A, SIGFMT(B), N);}
-#define GO_vFpUiUup(A, B, N)   static void my_##A##_##N(void* a, uint64_t b, int c, uint64_t d, uint32_t e, void* f) {F6(A, SIGFMT(B), N);}
-#define GO_vFpiUuup(A, B, N)   static void my_##A##_##N(void* a, int b, uint64_t c, uint32_t d, uint32_t e, void* f) {F6(A, SIGFMT(B), N);}
-#define GO_vFpUUiup(A, B, N)   static void my_##A##_##N(void* a, uint64_t b, uint64_t c, int d, uint32_t e, void* f) {F6(A, SIGFMT(B), N);}
-#define GO_vFpupiUu(A, B, N)   static void my_##A##_##N(void* a, uint32_t b, void* c, int d, uint64_t e, uint32_t f) {F6(A, SIGFMT(B), N);}
-#define GO_vFppuuup(A, B, N)   static void my_##A##_##N(void* a, void* b, uint32_t c, uint32_t d, uint32_t e, void* f) {F6(A, SIGFMT(B), N);}
-#define GO_vFpupupu(A, B, N)   static void my_##A##_##N(void* a, uint32_t b, void* c, uint32_t d, void* e, uint32_t f) {F6(A, SIGFMT(B), N);}
-#define GO_vFpupuup(A, B, N)   static void my_##A##_##N(void* a, uint32_t b, void* c, uint32_t d, uint32_t e, void* f) {F6(A, SIGFMT(B), N);}
-#define GO_vFpuuuiu(A, B, N)   static void my_##A##_##N(void* a, uint32_t b, uint32_t c, uint32_t d, int e, uint32_t f) {F6(A, SIGFMT(B), N);}
-#define GO_vFpUuuup(A, B, N)   static void my_##A##_##N(void* a, uint64_t b, uint32_t c, uint32_t d, uint32_t e, void* f) {F6(A, SIGFMT(B), N);}
-#define GO_vFpupuuu(A, B, N)   static void my_##A##_##N(void* a, uint32_t b, void* c, uint32_t d, uint32_t e, uint32_t f) {F6(A, SIGFMT(B), N);}
-#define GO_vFpuuuuu(A, B, N)   static void my_##A##_##N(void* a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t f) {F6(A, SIGFMT(B), N);}
-#define GO_vFpuUUuu(A, B, N)   static void my_##A##_##N(void* a, uint32_t b, uint64_t c, uint64_t d, uint32_t e, uint32_t f) {F6(A, SIGFMT(B), N);}
-#define GO_vFpUiUiup(A, B, N)  static void my_##A##_##N(void* a, uint64_t b, int c, uint64_t d, int e, uint32_t f, void* g) {F7(A, SIGFMT(B), N);}
-#define GO_vFpuupppp(A, B, N)  static void my_##A##_##N(void* a, uint32_t b, uint32_t c, void* d, void* e, void* f, void* g) {F7(A, SIGFMT(B), N);}
-#define GO_vFpUuupup(A, B, N)  static void my_##A##_##N(void* a, uint64_t b, uint32_t c, uint32_t d, void* e, uint32_t f, void* g) {F7(A, SIGFMT(B), N);}
-#define GO_vFppUuupp(A, B, N)  static void my_##A##_##N(void* a, void* b, uint64_t c, uint32_t d, uint32_t e, void* f, void* g) {F7(A, SIGFMT(B), N);}
-#define GO_vFpupuupp(A, B, N)  static void my_##A##_##N(void* a, uint32_t b, void* c, uint32_t d, uint32_t e, void* f, void* g) {F7(A, SIGFMT(B), N);}
-#define GO_vFppupuup(A, B, N)  static void my_##A##_##N(void* a, void* b, uint32_t c, void* d, uint32_t e, uint32_t f, void* g) {F7(A, SIGFMT(B), N);}
-#define GO_vFpUuuUip(A, B, N)  static void my_##A##_##N(void* a, uint64_t b, uint32_t c, uint32_t d, uint64_t e, int f, void* g) {F7(A, SIGFMT(B), N);}
-#define GO_vFpupuuup(A, B, N)  static void my_##A##_##N(void* a, uint32_t b, void* c, uint32_t d, uint32_t e, uint32_t f, void* g) {F7(A, SIGFMT(B), N);}
-#define GO_vFppUpUuu(A, B, N)  static void my_##A##_##N(void* a, void* b, uint64_t c, void* d, uint64_t e, uint32_t f, uint32_t g) {F7(A, SIGFMT(B), N);}
-#define GO_vFpuupUuu(A, B, N)  static void my_##A##_##N(void* a, uint32_t b, uint32_t c, void* d, uint64_t e, uint32_t f, uint32_t g) {F7(A, SIGFMT(B), N);}
-#define GO_vFpuuuuuu(A, B, N)  static void my_##A##_##N(void* a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t f, uint32_t g) {F7(A, SIGFMT(B), N);}
-#define GO_vFpuuUUuu(A, B, N)  static void my_##A##_##N(void* a, uint32_t b, uint32_t c, uint64_t d, uint64_t e, uint32_t f, uint32_t g) {F7(A, SIGFMT(B), N);}
-#define GO_vFpUUUUuu(A, B, N)  static void my_##A##_##N(void* a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint32_t f, uint32_t g) {F7(A, SIGFMT(B), N);}
-#define GO_vFpiiiuipp(A, B, N) static void my_##A##_##N(void* a, int b, int c, int d, uint32_t e, int f, void* g, void* h) {F8(A, SIGFMT(B), N);}
-#define GO_vFpUiUiupi(A, B, N) static void my_##A##_##N(void* a, uint64_t b, int c, uint64_t d, int e, uint32_t f, void* g, int h) {F8(A, SIGFMT(B), N);}
-#define GO_vFpuiULipp(A, B, N) static void my_##A##_##N(void* a, uint32_t b, int c, uint64_t d, size_t e, int f, void* g, void* h) {F8(A, SIGFMT(B), N);}
-#define GO_vFpuuULipp(A, B, N) static void my_##A##_##N(void* a, uint32_t b, uint32_t c, uint64_t d, size_t e, int f, void* g, void* h) {F8(A, SIGFMT(B), N);}
-#define GO_vFpppppuuu(A, B, N) static void my_##A##_##N(void* a, void* b, void* c, void* d, void* e, uint32_t f, uint32_t g, uint32_t h) {F8(A, SIGFMT(B), N);}
-#define GO_vFpiUuupup(A, B, N) static void my_##A##_##N(void* a, int b, uint64_t c, uint32_t d, uint32_t e, void* f, uint32_t g, void* h) {F8(A, SIGFMT(B), N);}
-#define GO_vFpupuupup(A, B, N) static void my_##A##_##N(void* a, uint32_t b, void* c, uint32_t d, uint32_t e, void* f, uint32_t g, void* h) {F8(A, SIGFMT(B), N);}
-#define GO_vFppupuupu(A, B, N) static void my_##A##_##N(void* a, void* b, uint32_t c, void* d, uint32_t e, uint32_t f, void* g, uint32_t h) {F8(A, SIGFMT(B), N);}
-#define GO_vFpuuuuupp(A, B, N) static void my_##A##_##N(void* a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t f, void* g, void* h) {F8(A, SIGFMT(B), N);}
-#define GO_vFppuupUUu(A, B, N) static void my_##A##_##N(void* a, void* b, uint32_t c, uint32_t d, void* e, uint64_t f, uint64_t g, uint32_t h) {F8(A, SIGFMT(B), N);}
-#define GO_vFpUuuUUUu(A, B, N) static void my_##A##_##N(void* a, uint64_t b, uint32_t c, uint32_t d, uint64_t e, uint64_t f, uint64_t g, uint32_t h) {F8(A, SIGFMT(B), N);}
-#define GO_vFpppUupppU(A, B, N)         static void my_##A##_##N(void* a, void* b, void* c, uint64_t d, uint32_t e, void* f, void* g, void* h, uint64_t i) {F9(A, SIGFMT(B), N);}
-#define GO_vFppUUuUUUU(A, B, N)         static void my_##A##_##N(void* a, void* b, uint64_t c, uint64_t d, uint32_t e, uint64_t f, uint64_t g, uint64_t h, uint64_t i) {F9(A, SIGFMT(B), N);}
+#define GO_vFp(A, B, N)         static void my_##A##_##N(void* a) {F1(A, SIGFMT(B), N);}
+#define GO_vFpi(A, B, N)        static void my_##A##_##N(void* a, int b) {F2(A, SIGFMT(B), N);}
+#define GO_vFpu(A, B, N)        static void my_##A##_##N(void* a, uint32_t b) {F2(A, SIGFMT(B), N);}
+#define GO_vFpU(A, B, N)        static void my_##A##_##N(void* a, uint64_t b) {F2(A, SIGFMT(B), N);}
+#define GO_vFpp(A, B, N)        static void my_##A##_##N(void* a, void* b) {F2(A, SIGFMT(B), N);}
+#define GO_vFpf(A, B, N)        static void my_##A##_##N(void* a, float b) {F2(A, SIGFMT(B), N);}
+#define GO_vFpiU(A, B, N)       static void my_##A##_##N(void* a, int b, uint64_t c) {F3(A, SIGFMT(B), N);}
+#define GO_vFpip(A, B, N)       static void my_##A##_##N(void* a, int b, void* c) {F3(A, SIGFMT(B), N);}
+#define GO_vFpuW(A, B, N)       static void my_##A##_##N(void* a, uint32_t b, uint16_t c) {F3(A, SIGFMT(B), N);}
+#define GO_vFpuu(A, B, N)       static void my_##A##_##N(void* a, uint32_t b, uint32_t c) {F3(A, SIGFMT(B), N);}
+#define GO_vFpup(A, B, N)       static void my_##A##_##N(void* a, uint32_t b, void* c) {F3(A, SIGFMT(B), N);}
+#define GO_vFpUi(A, B, N)       static void my_##A##_##N(void* a, uint64_t b, int c) {F3(A, SIGFMT(B), N);}
+#define GO_vFpUu(A, B, N)       static void my_##A##_##N(void* a, uint64_t b, uint32_t c) {F3(A, SIGFMT(B), N);}
+#define GO_vFpUU(A, B, N)       static void my_##A##_##N(void* a, uint64_t b, uint64_t c) {F3(A, SIGFMT(B), N);}
+#define GO_vFpUp(A, B, N)       static void my_##A##_##N(void* a, uint64_t b, void* c) {F3(A, SIGFMT(B), N);}
+#define GO_vFpUf(A, B, N)       static void my_##A##_##N(void* a, uint64_t b, float c) {F3(A, SIGFMT(B), N);}
+#define GO_vFppi(A, B, N)       static void my_##A##_##N(void* a, void* b, int c) {F3(A, SIGFMT(B), N);}
+#define GO_vFppu(A, B, N)       static void my_##A##_##N(void* a, void* b, uint32_t c) {F3(A, SIGFMT(B), N);}
+#define GO_vFppU(A, B, N)       static void my_##A##_##N(void* a, void* b, uint64_t c) {F3(A, SIGFMT(B), N);}
+#define GO_vFppp(A, B, N)       static void my_##A##_##N(void* a, void* b, void* c) {F3(A, SIGFMT(B), N);}
+#define GO_vFppf(A, B, N)       static void my_##A##_##N(void* a, void* b, float c) {F3(A, SIGFMT(B), N);}
+#define GO_vFpff(A, B, N)       static void my_##A##_##N(void* a, float b, float c) {F3(A, SIGFMT(B), N);}
+#define GO_vFpiup(A, B, N)      static void my_##A##_##N(void* a, int b, uint32_t c, void* d) {F4(A, SIGFMT(B), N);}
+#define GO_vFpiUu(A, B, N)      static void my_##A##_##N(void* a, int b, uint64_t c, uint32_t d) {F4(A, SIGFMT(B), N);}
+#define GO_vFpipu(A, B, N)      static void my_##A##_##N(void* a, int b, void* c, uint32_t d) {F4(A, SIGFMT(B), N);}
+#define GO_vFpipp(A, B, N)      static void my_##A##_##N(void* a, int b, void* c, void* d) {F4(A, SIGFMT(B), N);}
+#define GO_vFpuuu(A, B, N)      static void my_##A##_##N(void* a, uint32_t b, uint32_t c, uint32_t d) {F4(A, SIGFMT(B), N);}
+#define GO_vFpuup(A, B, N)      static void my_##A##_##N(void* a, uint32_t b, uint32_t c, void* d) {F4(A, SIGFMT(B), N);}
+#define GO_vFpupu(A, B, N)      static void my_##A##_##N(void* a, uint32_t b, void* c, uint32_t d) {F4(A, SIGFMT(B), N);}
+#define GO_vFpupp(A, B, N)      static void my_##A##_##N(void* a, uint32_t b, void* c, void* d) {F4(A, SIGFMT(B), N);}
+#define GO_vFpUuu(A, B, N)      static void my_##A##_##N(void* a, uint64_t b, uint32_t c, uint32_t d) {F4(A, SIGFMT(B), N);}
+#define GO_vFpUup(A, B, N)      static void my_##A##_##N(void* a, uint64_t b, uint32_t c, void* d) {F4(A, SIGFMT(B), N);}
+#define GO_vFpUUi(A, B, N)      static void my_##A##_##N(void* a, uint64_t b, uint64_t c, int d) {F4(A, SIGFMT(B), N);}
+#define GO_vFpUUu(A, B, N)      static void my_##A##_##N(void* a, uint64_t b, uint64_t c, uint32_t d) {F4(A, SIGFMT(B), N);}
+#define GO_vFpUUU(A, B, N)      static void my_##A##_##N(void* a, uint64_t b, uint64_t c, uint64_t d) {F4(A, SIGFMT(B), N);}
+#define GO_vFpUUp(A, B, N)      static void my_##A##_##N(void* a, uint64_t b, uint64_t c, void* d) {F4(A, SIGFMT(B), N);}
+#define GO_vFpUpu(A, B, N)      static void my_##A##_##N(void* a, uint64_t b, void* c, uint32_t d) {F4(A, SIGFMT(B), N);}
+#define GO_vFpUpp(A, B, N)      static void my_##A##_##N(void* a, uint64_t b, void* c, void* d) {F4(A, SIGFMT(B), N);}
+#define GO_vFppuu(A, B, N)      static void my_##A##_##N(void* a, void* b, uint32_t c, uint32_t d) {F4(A, SIGFMT(B), N);}
+#define GO_vFppup(A, B, N)      static void my_##A##_##N(void* a, void* b, uint32_t c, void* d) {F4(A, SIGFMT(B), N);}
+#define GO_vFppUi(A, B, N)      static void my_##A##_##N(void* a, void* b, uint64_t c, int d) {F4(A, SIGFMT(B), N);}
+#define GO_vFppUu(A, B, N)      static void my_##A##_##N(void* a, void* b, uint64_t c, uint32_t d) {F4(A, SIGFMT(B), N);}
+#define GO_vFppUU(A, B, N)      static void my_##A##_##N(void* a, void* b, uint64_t c, uint64_t d) {F4(A, SIGFMT(B), N);}
+#define GO_vFppUp(A, B, N)      static void my_##A##_##N(void* a, void* b, uint64_t c, void* d) {F4(A, SIGFMT(B), N);}
+#define GO_vFppLp(A, B, N)      static void my_##A##_##N(void* a, void* b, size_t c, void* d) {F4(A, SIGFMT(B), N);}
+#define GO_vFpppi(A, B, N)      static void my_##A##_##N(void* a, void* b, void* c, int d) {F4(A, SIGFMT(B), N);}
+#define GO_vFpppu(A, B, N)      static void my_##A##_##N(void* a, void* b, void* c, uint32_t d) {F4(A, SIGFMT(B), N);}
+#define GO_vFpppp(A, B, N)      static void my_##A##_##N(void* a, void* b, void* c, void* d) {F4(A, SIGFMT(B), N);}
+#define GO_vFpfff(A, B, N)      static void my_##A##_##N(void* a, float b, float c, float d) {F4(A, SIGFMT(B), N);}
+#define GO_vFpiUUu(A, B, N)     static void my_##A##_##N(void* a, int b, uint64_t c, uint64_t d, uint32_t e) {F5(A, SIGFMT(B), N);}
+#define GO_vFpiUUp(A, B, N)     static void my_##A##_##N(void* a, int b, uint64_t c, uint64_t d, void* e) {F5(A, SIGFMT(B), N);}
+#define GO_vFpiUpp(A, B, N)     static void my_##A##_##N(void* a, int b, uint64_t c, void* d, void* e) {F5(A, SIGFMT(B), N);}
+#define GO_vFpipUu(A, B, N)     static void my_##A##_##N(void* a, int b, void* c, uint64_t d, uint32_t e) {F5(A, SIGFMT(B), N);}
+#define GO_vFpippp(A, B, N)     static void my_##A##_##N(void* a, int b, void* c, void* d, void* e) {F5(A, SIGFMT(B), N);}
+#define GO_vFpuuuu(A, B, N)     static void my_##A##_##N(void* a, uint32_t b, uint32_t c, uint32_t d, uint32_t e) {F5(A, SIGFMT(B), N);}
+#define GO_vFpuuup(A, B, N)     static void my_##A##_##N(void* a, uint32_t b, uint32_t c, uint32_t d, void* e) {F5(A, SIGFMT(B), N);}
+#define GO_vFpuupp(A, B, N)     static void my_##A##_##N(void* a, uint32_t b, uint32_t c, void* d, void* e) {F5(A, SIGFMT(B), N);}
+#define GO_vFpuUpp(A, B, N)     static void my_##A##_##N(void* a, uint32_t b, uint64_t c, void* d, void* e) {F5(A, SIGFMT(B), N);}
+#define GO_vFpupup(A, B, N)     static void my_##A##_##N(void* a, uint32_t b, void* c, uint32_t d, void* e) {F5(A, SIGFMT(B), N);}
+#define GO_vFpupUu(A, B, N)     static void my_##A##_##N(void* a, uint32_t b, void* c, uint64_t d, uint32_t e) {F5(A, SIGFMT(B), N);}
+#define GO_vFpuppp(A, B, N)     static void my_##A##_##N(void* a, uint32_t b, void* c, void* d, void* e) {F5(A, SIGFMT(B), N);}
+#define GO_vFpUuuu(A, B, N)     static void my_##A##_##N(void* a, uint64_t b, uint32_t c, uint32_t d, uint32_t e) {F5(A, SIGFMT(B), N);}
+#define GO_vFpUUuu(A, B, N)     static void my_##A##_##N(void* a, uint64_t b, uint64_t c, uint32_t d, uint32_t e) {F5(A, SIGFMT(B), N);}
+#define GO_vFpUUup(A, B, N)     static void my_##A##_##N(void* a, uint64_t b, uint64_t c, uint32_t d, void* e) {F5(A, SIGFMT(B), N);}
+#define GO_vFpUUUi(A, B, N)     static void my_##A##_##N(void* a, uint64_t b, uint64_t c, uint64_t d, int e) {F5(A, SIGFMT(B), N);}
+#define GO_vFpUUUu(A, B, N)     static void my_##A##_##N(void* a, uint64_t b, uint64_t c, uint64_t d, uint32_t e) {F5(A, SIGFMT(B), N);}
+#define GO_vFpUUUp(A, B, N)     static void my_##A##_##N(void* a, uint64_t b, uint64_t c, uint64_t d, void* e) {F5(A, SIGFMT(B), N);}
+#define GO_vFpUpUu(A, B, N)     static void my_##A##_##N(void* a, uint64_t b, void* c, uint64_t d, uint32_t e) {F5(A, SIGFMT(B), N);}
+#define GO_vFppuuu(A, B, N)     static void my_##A##_##N(void* a, void* b, uint32_t c, uint32_t d, uint32_t e) {F5(A, SIGFMT(B), N);}
+#define GO_vFppuUp(A, B, N)     static void my_##A##_##N(void* a, void* b, uint32_t c, uint64_t d, void* e) {F5(A, SIGFMT(B), N);}
+#define GO_vFppUuu(A, B, N)     static void my_##A##_##N(void* a, void* b, uint64_t c, uint32_t d, uint32_t e) {F5(A, SIGFMT(B), N);}
+#define GO_vFppUUi(A, B, N)     static void my_##A##_##N(void* a, void* b, uint64_t c, uint64_t d, int e) {F5(A, SIGFMT(B), N);}
+#define GO_vFppUUu(A, B, N)     static void my_##A##_##N(void* a, void* b, uint64_t c, uint64_t d, uint32_t e) {F5(A, SIGFMT(B), N);}
+#define GO_vFppUUp(A, B, N)     static void my_##A##_##N(void* a, void* b, uint64_t c, uint64_t d, void* e) {F5(A, SIGFMT(B), N);}
+#define GO_vFpppup(A, B, N)     static void my_##A##_##N(void* a, void* b, void* c, uint32_t d, void* e) {F5(A, SIGFMT(B), N);}
+#define GO_vFpiUuup(A, B, N)    static void my_##A##_##N(void* a, int b, uint64_t c, uint32_t d, uint32_t e, void* f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpipuup(A, B, N)    static void my_##A##_##N(void* a, int b, void* c, uint32_t d, uint32_t e, void* f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpuiiii(A, B, N)    static void my_##A##_##N(void* a, uint32_t b, int c, int d, int e, int f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpuuuiu(A, B, N)    static void my_##A##_##N(void* a, uint32_t b, uint32_t c, uint32_t d, int e, uint32_t f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpuuuuu(A, B, N)    static void my_##A##_##N(void* a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpuupuu(A, B, N)    static void my_##A##_##N(void* a, uint32_t b, uint32_t c, void* d, uint32_t e, uint32_t f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpuuppp(A, B, N)    static void my_##A##_##N(void* a, uint32_t b, uint32_t c, void* d, void* e, void* f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpuUUuu(A, B, N)    static void my_##A##_##N(void* a, uint32_t b, uint64_t c, uint64_t d, uint32_t e, uint32_t f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpupiUu(A, B, N)    static void my_##A##_##N(void* a, uint32_t b, void* c, int d, uint64_t e, uint32_t f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpupipu(A, B, N)    static void my_##A##_##N(void* a, uint32_t b, void* c, int d, void* e, uint32_t f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpupuuu(A, B, N)    static void my_##A##_##N(void* a, uint32_t b, void* c, uint32_t d, uint32_t e, uint32_t f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpupuup(A, B, N)    static void my_##A##_##N(void* a, uint32_t b, void* c, uint32_t d, uint32_t e, void* f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpupupu(A, B, N)    static void my_##A##_##N(void* a, uint32_t b, void* c, uint32_t d, void* e, uint32_t f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpupppp(A, B, N)    static void my_##A##_##N(void* a, uint32_t b, void* c, void* d, void* e, void* f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpUiUup(A, B, N)    static void my_##A##_##N(void* a, uint64_t b, int c, uint64_t d, uint32_t e, void* f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpUipup(A, B, N)    static void my_##A##_##N(void* a, uint64_t b, int c, void* d, uint32_t e, void* f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpUuuup(A, B, N)    static void my_##A##_##N(void* a, uint64_t b, uint32_t c, uint32_t d, uint32_t e, void* f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpUUiup(A, B, N)    static void my_##A##_##N(void* a, uint64_t b, uint64_t c, int d, uint32_t e, void* f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpUUUuu(A, B, N)    static void my_##A##_##N(void* a, uint64_t b, uint64_t c, uint64_t d, uint32_t e, uint32_t f) {F6(A, SIGFMT(B), N);}
+#define GO_vFppipup(A, B, N)    static void my_##A##_##N(void* a, void* b, int c, void* d, uint32_t e, void* f) {F6(A, SIGFMT(B), N);}
+#define GO_vFppuuup(A, B, N)    static void my_##A##_##N(void* a, void* b, uint32_t c, uint32_t d, uint32_t e, void* f) {F6(A, SIGFMT(B), N);}
+#define GO_vFppupup(A, B, N)    static void my_##A##_##N(void* a, void* b, uint32_t c, void* d, uint32_t e, void* f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpppiup(A, B, N)    static void my_##A##_##N(void* a, void* b, void* c, int d, uint32_t e, void* f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpppuup(A, B, N)    static void my_##A##_##N(void* a, void* b, void* c, uint32_t d, uint32_t e, void* f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpppppU(A, B, N)    static void my_##A##_##N(void* a, void* b, void* c, void* d, void* e, uint64_t f) {F6(A, SIGFMT(B), N);}
+#define GO_vFpipuupp(A, B, N)   static void my_##A##_##N(void* a, int b, void* c, uint32_t d, uint32_t e, void* f, void* g) {F7(A, SIGFMT(B), N);}
+#define GO_vFpuuuuuu(A, B, N)   static void my_##A##_##N(void* a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t f, uint32_t g) {F7(A, SIGFMT(B), N);}
+#define GO_vFpuuUUuu(A, B, N)   static void my_##A##_##N(void* a, uint32_t b, uint32_t c, uint64_t d, uint64_t e, uint32_t f, uint32_t g) {F7(A, SIGFMT(B), N);}
+#define GO_vFpuupUuu(A, B, N)   static void my_##A##_##N(void* a, uint32_t b, uint32_t c, void* d, uint64_t e, uint32_t f, uint32_t g) {F7(A, SIGFMT(B), N);}
+#define GO_vFpuupppp(A, B, N)   static void my_##A##_##N(void* a, uint32_t b, uint32_t c, void* d, void* e, void* f, void* g) {F7(A, SIGFMT(B), N);}
+#define GO_vFpupuuup(A, B, N)   static void my_##A##_##N(void* a, uint32_t b, void* c, uint32_t d, uint32_t e, uint32_t f, void* g) {F7(A, SIGFMT(B), N);}
+#define GO_vFpupuupp(A, B, N)   static void my_##A##_##N(void* a, uint32_t b, void* c, uint32_t d, uint32_t e, void* f, void* g) {F7(A, SIGFMT(B), N);}
+#define GO_vFpUiUiup(A, B, N)   static void my_##A##_##N(void* a, uint64_t b, int c, uint64_t d, int e, uint32_t f, void* g) {F7(A, SIGFMT(B), N);}
+#define GO_vFpUuuUip(A, B, N)   static void my_##A##_##N(void* a, uint64_t b, uint32_t c, uint32_t d, uint64_t e, int f, void* g) {F7(A, SIGFMT(B), N);}
+#define GO_vFpUuupip(A, B, N)   static void my_##A##_##N(void* a, uint64_t b, uint32_t c, uint32_t d, void* e, int f, void* g) {F7(A, SIGFMT(B), N);}
+#define GO_vFpUuupup(A, B, N)   static void my_##A##_##N(void* a, uint64_t b, uint32_t c, uint32_t d, void* e, uint32_t f, void* g) {F7(A, SIGFMT(B), N);}
+#define GO_vFpUUUUuu(A, B, N)   static void my_##A##_##N(void* a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint32_t f, uint32_t g) {F7(A, SIGFMT(B), N);}
+#define GO_vFppipiup(A, B, N)   static void my_##A##_##N(void* a, void* b, int c, void* d, int e, uint32_t f, void* g) {F7(A, SIGFMT(B), N);}
+#define GO_vFppuupuu(A, B, N)   static void my_##A##_##N(void* a, void* b, uint32_t c, uint32_t d, void* e, uint32_t f, uint32_t g) {F7(A, SIGFMT(B), N);}
+#define GO_vFppupuup(A, B, N)   static void my_##A##_##N(void* a, void* b, uint32_t c, void* d, uint32_t e, uint32_t f, void* g) {F7(A, SIGFMT(B), N);}
+#define GO_vFppUuupp(A, B, N)   static void my_##A##_##N(void* a, void* b, uint64_t c, uint32_t d, uint32_t e, void* f, void* g) {F7(A, SIGFMT(B), N);}
+#define GO_vFppUpUuu(A, B, N)   static void my_##A##_##N(void* a, void* b, uint64_t c, void* d, uint64_t e, uint32_t f, uint32_t g) {F7(A, SIGFMT(B), N);}
+#define GO_vFpiiiuipp(A, B, N)  static void my_##A##_##N(void* a, int b, int c, int d, uint32_t e, int f, void* g, void* h) {F8(A, SIGFMT(B), N);}
+#define GO_vFpiUuupup(A, B, N)  static void my_##A##_##N(void* a, int b, uint64_t c, uint32_t d, uint32_t e, void* f, uint32_t g, void* h) {F8(A, SIGFMT(B), N);}
+#define GO_vFpipuupup(A, B, N)  static void my_##A##_##N(void* a, int b, void* c, uint32_t d, uint32_t e, void* f, uint32_t g, void* h) {F8(A, SIGFMT(B), N);}
+#define GO_vFpuiUUipp(A, B, N)  static void my_##A##_##N(void* a, uint32_t b, int c, uint64_t d, uint64_t e, int f, void* g, void* h) {F8(A, SIGFMT(B), N);}
+#define GO_vFpuiULipp(A, B, N)  static void my_##A##_##N(void* a, uint32_t b, int c, uint64_t d, size_t e, int f, void* g, void* h) {F8(A, SIGFMT(B), N);}
+#define GO_vFpuuuuupp(A, B, N)  static void my_##A##_##N(void* a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t f, void* g, void* h) {F8(A, SIGFMT(B), N);}
+#define GO_vFpuuULipp(A, B, N)  static void my_##A##_##N(void* a, uint32_t b, uint32_t c, uint64_t d, size_t e, int f, void* g, void* h) {F8(A, SIGFMT(B), N);}
+#define GO_vFpupuupup(A, B, N)  static void my_##A##_##N(void* a, uint32_t b, void* c, uint32_t d, uint32_t e, void* f, uint32_t g, void* h) {F8(A, SIGFMT(B), N);}
+#define GO_vFpUiUiupi(A, B, N)  static void my_##A##_##N(void* a, uint64_t b, int c, uint64_t d, int e, uint32_t f, void* g, int h) {F8(A, SIGFMT(B), N);}
+#define GO_vFpUuuUUUu(A, B, N)  static void my_##A##_##N(void* a, uint64_t b, uint32_t c, uint32_t d, uint64_t e, uint64_t f, uint64_t g, uint32_t h) {F8(A, SIGFMT(B), N);}
+#define GO_vFppipiupi(A, B, N)  static void my_##A##_##N(void* a, void* b, int c, void* d, int e, uint32_t f, void* g, int h) {F8(A, SIGFMT(B), N);}
+#define GO_vFppuupUUu(A, B, N)  static void my_##A##_##N(void* a, void* b, uint32_t c, uint32_t d, void* e, uint64_t f, uint64_t g, uint32_t h) {F8(A, SIGFMT(B), N);}
+#define GO_vFppupuupu(A, B, N)  static void my_##A##_##N(void* a, void* b, uint32_t c, void* d, uint32_t e, uint32_t f, void* g, uint32_t h) {F8(A, SIGFMT(B), N);}
+#define GO_vFpppppuuu(A, B, N)  static void my_##A##_##N(void* a, void* b, void* c, void* d, void* e, uint32_t f, uint32_t g, uint32_t h) {F8(A, SIGFMT(B), N);}
+#define GO_vFppUUuUUUU(A, B, N) static void my_##A##_##N(void* a, void* b, uint64_t c, uint64_t d, uint32_t e, uint64_t f, uint64_t g, uint64_t h, uint64_t i) {F9(A, SIGFMT(B), N);}
+#define GO_vFpppUupppU(A, B, N) static void my_##A##_##N(void* a, void* b, void* c, uint64_t d, uint32_t e, void* f, void* g, void* h, uint64_t i) {F9(A, SIGFMT(B), N);}
 #define GO_vFpuuuupupup(A, B, N)        static void my_##A##_##N(void* a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, void* f, uint32_t g, void* h, uint32_t i, void* j) {F10(A, SIGFMT(B), N);}
 #define GO_vFpupuuupupup(A, B, N)       static void my_##A##_##N(void* a, uint32_t b, void* c, uint32_t d, uint32_t e, uint32_t f, void* g, uint32_t h, void* i, uint32_t j, void* k) {F11(A, SIGFMT(B), N);}
-#define GO_vFppUpUUpUUpUUuuu(A, B, N)   static void my_##A##_##N(void* a, void* b, uint64_t c, void* d, uint64_t e, uint64_t f, void* g, uint64_t h, uint64_t i, void* j, uint64_t k, uint64_t l, uint32_t m, uint32_t n, uint32_t o) {F15(A, SIGFMT(B), N);}
 #define GO_vFpUUUUUUUUUUUuuu(A, B, N)   static void my_##A##_##N(void* a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f, uint64_t g, uint64_t h, uint64_t i, uint64_t j, uint64_t k, uint64_t l, uint32_t m, uint32_t n, uint32_t o) {F15(A, SIGFMT(B), N);}
-#define GO_iFp(A, B, N)        static int my_##A##_##N(void* a) {return (int)F1(A, SIGFMT(B), N);}
-#define GO_iFpp(A, B, N)       static int my_##A##_##N(void* a, void* b) {return (int)F2(A, SIGFMT(B), N);}
-#define GO_iFpu(A, B, N)       static int my_##A##_##N(void* a, uint32_t b) {return (int)F2(A, SIGFMT(B), N);}
-#define GO_iFpU(A, B, N)       static int my_##A##_##N(void* a, uint64_t b) {return (int)F2(A, SIGFMT(B), N);}
-#define GO_iFpip(A, B, N)      static int my_##A##_##N(void* a, int b, void* c) {return (int)F3(A, SIGFMT(B), N);}
-#define GO_iFppp(A, B, N)      static int my_##A##_##N(void* a, void* b, void* c) {return (int)F3(A, SIGFMT(B), N);}
-#define GO_iFpiU(A, B, N)      static int my_##A##_##N(void* a, int b, uint64_t c) {return (int)F3(A, SIGFMT(B), N);}
-#define GO_iFppu(A, B, N)      static int my_##A##_##N(void* a, void* b, uint32_t c) {return (int)F3(A, SIGFMT(B), N);}
-#define GO_iFppU(A, B, N)      static int my_##A##_##N(void* a, void* b, uint64_t c) {return (int)F3(A, SIGFMT(B), N);}
-#define GO_iFpup(A, B, N)      static int my_##A##_##N(void* a, uint32_t b, void* c) {return (int)F3(A, SIGFMT(B), N);}
-#define GO_iFpUp(A, B, N)      static int my_##A##_##N(void* a, uint64_t b, void* c) {return (int)F3(A, SIGFMT(B), N);}
-#define GO_iFpUu(A, B, N)      static int my_##A##_##N(void* a, uint64_t b, uint32_t c) {return (int)F3(A, SIGFMT(B), N);}
-#define GO_iFpUU(A, B, N)      static int my_##A##_##N(void* a, uint64_t b, uint64_t c) {return (int)F3(A, SIGFMT(B), N);}
-#define GO_iFpiip(A, B, N)     static int my_##A##_##N(void* a, int b, int c, void* d) {return (int)F4(A, SIGFMT(B), N);}
-#define GO_iFpipp(A, B, N)     static int my_##A##_##N(void* a, int b, void* c, void* d) {return (int)F4(A, SIGFMT(B), N);}
-#define GO_iFppip(A, B, N)     static int my_##A##_##N(void* a, void* b, int c, void* d) {return (int)F4(A, SIGFMT(B), N);}
-#define GO_iFpppp(A, B, N)     static int my_##A##_##N(void* a, void* b, void* c, void* d) {return (int)F4(A, SIGFMT(B), N);}
-#define GO_iFpuip(A, B, N)     static int my_##A##_##N(void* a, uint32_t b, int c, void* d) {return (int)F4(A, SIGFMT(B), N);}
-#define GO_iFpiup(A, B, N)     static int my_##A##_##N(void* a, int b, uint32_t c, void* d) {return (int)F4(A, SIGFMT(B), N);}
-#define GO_iFpUip(A, B, N)     static int my_##A##_##N(void* a, uint64_t b, int c, void* d) {return (int)F4(A, SIGFMT(B), N);}
-#define GO_iFppLp(A, B, N)     static int my_##A##_##N(void* a, void* b, size_t c, void* d) {return (int)F4(A, SIGFMT(B), N);}
-#define GO_iFpppU(A, B, N)     static int my_##A##_##N(void* a, void* b, void* c, uint64_t d) {return (int)F4(A, SIGFMT(B), N);}
-#define GO_iFppup(A, B, N)     static int my_##A##_##N(void* a, void* b, uint32_t c, void* d) {return (int)F4(A, SIGFMT(B), N);}
-#define GO_iFpupp(A, B, N)     static int my_##A##_##N(void* a, uint32_t b, void* c, void* d) {return (int)F4(A, SIGFMT(B), N);}
-#define GO_iFpUpp(A, B, N)     static int my_##A##_##N(void* a, uint64_t b, void* c, void* d) {return (int)F4(A, SIGFMT(B), N);}
-#define GO_iFpULp(A, B, N)     static int my_##A##_##N(void* a, uint64_t b, size_t c, void* d) {return (int)F4(A, SIGFMT(B), N);}
-#define GO_iFpuUp(A, B, N)     static int my_##A##_##N(void* a, uint32_t b, uint64_t c, void* d) {return (int)F4(A, SIGFMT(B), N);}
-#define GO_iFpupU(A, B, N)     static int my_##A##_##N(void* a, uint32_t b, void* c, uint64_t d) {return (int)F4(A, SIGFMT(B), N);}
-#define GO_iFpUup(A, B, N)     static int my_##A##_##N(void* a, uint64_t b, uint32_t c, void* d) {return (int)F4(A, SIGFMT(B), N);}
-#define GO_iFppUU(A, B, N)     static int my_##A##_##N(void* a, void* b, uint64_t c, uint64_t d) {return (int)F4(A, SIGFMT(B), N);}
-#define GO_iFpUUu(A, B, N)     static int my_##A##_##N(void* a, uint64_t b, uint64_t c, uint32_t d) {return (int)F4(A, SIGFMT(B), N);}
-#define GO_iFpUUU(A, B, N)     static int my_##A##_##N(void* a, uint64_t b, uint64_t c, uint64_t d) {return (int)F4(A, SIGFMT(B), N);}
-#define GO_iFppppp(A, B, N)    static int my_##A##_##N(void* a, void* b, void* c, void* d, void* e) {return (int)F5(A, SIGFMT(B), N);}
-#define GO_iFpUiUi(A, B, N)    static int my_##A##_##N(void* a, uint64_t b, int c, uint64_t d, int e) {return (int)F5(A, SIGFMT(B), N);}
-#define GO_iFpuppp(A, B, N)    static int my_##A##_##N(void* a, uint32_t b, void* c, void* d, void* e) {return (int)F5(A, SIGFMT(B), N);}
-#define GO_iFppupp(A, B, N)    static int my_##A##_##N(void* a, void* b, uint32_t c, void* d, void* e) {return (int)F5(A, SIGFMT(B), N);}
-#define GO_iFppupu(A, B, N)    static int my_##A##_##N(void* a, void* b, uint32_t c, void* d, uint32_t e) {return (int)F5(A, SIGFMT(B), N);}
-#define GO_iFpUupp(A, B, N)    static int my_##A##_##N(void* a, uint64_t b, uint32_t c, void* d, void* e) {return (int)F5(A, SIGFMT(B), N);}
-#define GO_iFpiUUU(A, B, N)    static int my_##A##_##N(void* a, int b, uint64_t c, uint64_t d, uint64_t e) {return (int)F5(A, SIGFMT(B), N);}
-#define GO_iFpuUpU(A, B, N)    static int my_##A##_##N(void* a, uint32_t b, uint64_t c, void* d, uint64_t e) {return (int)F5(A, SIGFMT(B), N);}
-#define GO_iFpupuU(A, B, N)    static int my_##A##_##N(void* a, uint32_t b, void* c, uint32_t d, uint64_t e) {return (int)F5(A, SIGFMT(B), N);}
-#define GO_iFpUiipp(A, B, N)   static int my_##A##_##N(void* a, uint64_t b, int c, int d, void* e, void* f) {return (int)F6(A, SIGFMT(B), N);}
-#define GO_iFpupppp(A, B, N)   static int my_##A##_##N(void* a, uint32_t b, void* c, void* d, void* e, void* f) {return (int)F6(A, SIGFMT(B), N);}
-#define GO_iFppUppp(A, B, N)   static int my_##A##_##N(void* a, void* b, uint64_t c, void* d, void* e, void* f) {return (int)F6(A, SIGFMT(B), N);}
-#define GO_iFppuupp(A, B, N)   static int my_##A##_##N(void* a, void* b, uint32_t c, uint32_t d, void* e, void* f) {return (int)F6(A, SIGFMT(B), N);}
-#define GO_iFppuuLp(A, B, N)   static int my_##A##_##N(void* a, void* b, uint32_t c, uint32_t d, size_t e, void* f) {return (int)F6(A, SIGFMT(B), N);}
-#define GO_iFppUUup(A, B, N)   static int my_##A##_##N(void* a, void* b, uint64_t c, uint64_t d, uint32_t e, void* f) {return (int)F6(A, SIGFMT(B), N);}
-#define GO_iFpUuuLp(A, B, N)   static int my_##A##_##N(void* a, uint64_t b, uint32_t c, uint32_t d, size_t e, void* f) {return (int)F6(A, SIGFMT(B), N);}
-#define GO_iFpUUUup(A, B, N)   static int my_##A##_##N(void* a, uint64_t b, uint64_t c, uint64_t d, uint32_t e, void* f) {return (int)F6(A, SIGFMT(B), N);}
-#define GO_iFpUUUUp(A, B, N)   static int my_##A##_##N(void* a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, void* f) {return (int)F6(A, SIGFMT(B), N);}
-#define GO_iFpiiiuup(A, B, N)  static int my_##A##_##N(void* a, int b, int c, int d, uint32_t e, uint32_t f, void* g) {return (int)F7(A, SIGFMT(B), N);}
-#define GO_iFpupiLpL(A, B, N)  static int my_##A##_##N(void* a, uint32_t b, void* c, int d, size_t e, void* f, size_t g) {return (int)F7(A, SIGFMT(B), N);}
-#define GO_iFpupuLpL(A, B, N)  static int my_##A##_##N(void* a, uint32_t b, void* c, uint32_t d, size_t e, void* f, size_t g) {return (int)F7(A, SIGFMT(B), N);}
-#define GO_iFpuuuuup(A, B, N)  static int my_##A##_##N(void* a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t f, void* g) {return (int)F7(A, SIGFMT(B), N);}
-#define GO_iFpiiiuuup(A, B, N) static int my_##A##_##N(void* a, int b, int c, int d, uint32_t e, uint32_t f, uint32_t g, void* h) {return (int)F8(A, SIGFMT(B), N);}
-#define GO_iFppuuLpUu(A, B, N) static int my_##A##_##N(void* a, void* b, uint32_t c, uint32_t d, size_t e, void* f, uint64_t g, uint32_t h) {return (int)F8(A, SIGFMT(B), N);}
-#define GO_iFpuuuuuup(A, B, N) static int my_##A##_##N(void* a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t f, uint32_t g, void* h) {return (int)F8(A, SIGFMT(B), N);}
-#define GO_iFpUuuLpUu(A, B, N) static int my_##A##_##N(void* a, uint64_t b, uint32_t c, uint32_t d, size_t e, void* f, uint64_t g, uint32_t h) {return (int)F8(A, SIGFMT(B), N);}
-#define GO_uFpp(A, B, N)       static uint32_t my_##A##_##N(void* a, void* b) {return (uint32_t)F2(A, SIGFMT(B), N);}
-#define GO_uFpU(A, B, N)       static uint32_t my_##A##_##N(void* a, uint64_t b) {return (uint32_t)F2(A, SIGFMT(B), N);}
-#define GO_uFpup(A, B, N)      static uint32_t my_##A##_##N(void* a, uint32_t b, void* c) {return (uint32_t)F3(A, SIGFMT(B), N);}
-#define GO_uFpupp(A, B, N)     static uint32_t my_##A##_##N(void* a, uint32_t b, void* c, void* d) {return (uint32_t)F4(A, SIGFMT(B), N);}
-#define GO_uFpubp(A, B, N)     static uint32_t my_##A##_##N(void* a, uint32_t b, void* c, void* d) {return (uint32_t)F4(A, SIGFMT(B), N);}
-#define GO_UFpp(A, B, N)       static uint64_t my_##A##_##N(void* a, void* b) {return (uint64_t)F2(A, SIGFMT(B), N);}
-#define GO_UFpu(A, B, N)       static uint64_t my_##A##_##N(void* a, uint32_t b) {return (uint64_t)F2(A, SIGFMT(B), N);}
-#define GO_UFpUU(A, B, N)      static uint64_t my_##A##_##N(void* a, uint64_t b, uint64_t c) {return (uint64_t)F3(A, SIGFMT(B), N);}
-#define GO_UFppuu(A, B, N)     static uint64_t my_##A##_##N(void* a, void* b, uint32_t c, uint32_t d) {return (uint64_t)F4(A, SIGFMT(B), N);}
-#define GO_UFpUui(A, B, N)     static uint64_t my_##A##_##N(void* a, uint64_t b, uint32_t c, int d) {return (uint64_t)F4(A, SIGFMT(B), N);}
+#define GO_vFppUpUUpUUpUUuuu(A, B, N)   static void my_##A##_##N(void* a, void* b, uint64_t c, void* d, uint64_t e, uint64_t f, void* g, uint64_t h, uint64_t i, void* j, uint64_t k, uint64_t l, uint32_t m, uint32_t n, uint32_t o) {F15(A, SIGFMT(B), N);}
+#define GO_iFp(A, B, N)         static int my_##A##_##N(void* a) {return (int)F1(A, SIGFMT(B), N);}
+#define GO_iFpu(A, B, N)        static int my_##A##_##N(void* a, uint32_t b) {return (int)F2(A, SIGFMT(B), N);}
+#define GO_iFpU(A, B, N)        static int my_##A##_##N(void* a, uint64_t b) {return (int)F2(A, SIGFMT(B), N);}
+#define GO_iFpp(A, B, N)        static int my_##A##_##N(void* a, void* b) {return (int)F2(A, SIGFMT(B), N);}
+#define GO_iFpiU(A, B, N)       static int my_##A##_##N(void* a, int b, uint64_t c) {return (int)F3(A, SIGFMT(B), N);}
+#define GO_iFpip(A, B, N)       static int my_##A##_##N(void* a, int b, void* c) {return (int)F3(A, SIGFMT(B), N);}
+#define GO_iFpup(A, B, N)       static int my_##A##_##N(void* a, uint32_t b, void* c) {return (int)F3(A, SIGFMT(B), N);}
+#define GO_iFpUu(A, B, N)       static int my_##A##_##N(void* a, uint64_t b, uint32_t c) {return (int)F3(A, SIGFMT(B), N);}
+#define GO_iFpUU(A, B, N)       static int my_##A##_##N(void* a, uint64_t b, uint64_t c) {return (int)F3(A, SIGFMT(B), N);}
+#define GO_iFpUp(A, B, N)       static int my_##A##_##N(void* a, uint64_t b, void* c) {return (int)F3(A, SIGFMT(B), N);}
+#define GO_iFppu(A, B, N)       static int my_##A##_##N(void* a, void* b, uint32_t c) {return (int)F3(A, SIGFMT(B), N);}
+#define GO_iFppU(A, B, N)       static int my_##A##_##N(void* a, void* b, uint64_t c) {return (int)F3(A, SIGFMT(B), N);}
+#define GO_iFppp(A, B, N)       static int my_##A##_##N(void* a, void* b, void* c) {return (int)F3(A, SIGFMT(B), N);}
+#define GO_iFpiip(A, B, N)      static int my_##A##_##N(void* a, int b, int c, void* d) {return (int)F4(A, SIGFMT(B), N);}
+#define GO_iFpiup(A, B, N)      static int my_##A##_##N(void* a, int b, uint32_t c, void* d) {return (int)F4(A, SIGFMT(B), N);}
+#define GO_iFpipp(A, B, N)      static int my_##A##_##N(void* a, int b, void* c, void* d) {return (int)F4(A, SIGFMT(B), N);}
+#define GO_iFpuip(A, B, N)      static int my_##A##_##N(void* a, uint32_t b, int c, void* d) {return (int)F4(A, SIGFMT(B), N);}
+#define GO_iFpuUp(A, B, N)      static int my_##A##_##N(void* a, uint32_t b, uint64_t c, void* d) {return (int)F4(A, SIGFMT(B), N);}
+#define GO_iFpupU(A, B, N)      static int my_##A##_##N(void* a, uint32_t b, void* c, uint64_t d) {return (int)F4(A, SIGFMT(B), N);}
+#define GO_iFpupp(A, B, N)      static int my_##A##_##N(void* a, uint32_t b, void* c, void* d) {return (int)F4(A, SIGFMT(B), N);}
+#define GO_iFpUip(A, B, N)      static int my_##A##_##N(void* a, uint64_t b, int c, void* d) {return (int)F4(A, SIGFMT(B), N);}
+#define GO_iFpUup(A, B, N)      static int my_##A##_##N(void* a, uint64_t b, uint32_t c, void* d) {return (int)F4(A, SIGFMT(B), N);}
+#define GO_iFpUUu(A, B, N)      static int my_##A##_##N(void* a, uint64_t b, uint64_t c, uint32_t d) {return (int)F4(A, SIGFMT(B), N);}
+#define GO_iFpUUU(A, B, N)      static int my_##A##_##N(void* a, uint64_t b, uint64_t c, uint64_t d) {return (int)F4(A, SIGFMT(B), N);}
+#define GO_iFpULp(A, B, N)      static int my_##A##_##N(void* a, uint64_t b, size_t c, void* d) {return (int)F4(A, SIGFMT(B), N);}
+#define GO_iFpUpp(A, B, N)      static int my_##A##_##N(void* a, uint64_t b, void* c, void* d) {return (int)F4(A, SIGFMT(B), N);}
+#define GO_iFppip(A, B, N)      static int my_##A##_##N(void* a, void* b, int c, void* d) {return (int)F4(A, SIGFMT(B), N);}
+#define GO_iFppup(A, B, N)      static int my_##A##_##N(void* a, void* b, uint32_t c, void* d) {return (int)F4(A, SIGFMT(B), N);}
+#define GO_iFppUU(A, B, N)      static int my_##A##_##N(void* a, void* b, uint64_t c, uint64_t d) {return (int)F4(A, SIGFMT(B), N);}
+#define GO_iFppUp(A, B, N)      static int my_##A##_##N(void* a, void* b, uint64_t c, void* d) {return (int)F4(A, SIGFMT(B), N);}
+#define GO_iFppLp(A, B, N)      static int my_##A##_##N(void* a, void* b, size_t c, void* d) {return (int)F4(A, SIGFMT(B), N);}
+#define GO_iFpppU(A, B, N)      static int my_##A##_##N(void* a, void* b, void* c, uint64_t d) {return (int)F4(A, SIGFMT(B), N);}
+#define GO_iFpppp(A, B, N)      static int my_##A##_##N(void* a, void* b, void* c, void* d) {return (int)F4(A, SIGFMT(B), N);}
+#define GO_iFpiUUU(A, B, N)     static int my_##A##_##N(void* a, int b, uint64_t c, uint64_t d, uint64_t e) {return (int)F5(A, SIGFMT(B), N);}
+#define GO_iFpiUpU(A, B, N)     static int my_##A##_##N(void* a, int b, uint64_t c, void* d, uint64_t e) {return (int)F5(A, SIGFMT(B), N);}
+#define GO_iFpippp(A, B, N)     static int my_##A##_##N(void* a, int b, void* c, void* d, void* e) {return (int)F5(A, SIGFMT(B), N);}
+#define GO_iFpuUpU(A, B, N)     static int my_##A##_##N(void* a, uint32_t b, uint64_t c, void* d, uint64_t e) {return (int)F5(A, SIGFMT(B), N);}
+#define GO_iFpupuU(A, B, N)     static int my_##A##_##N(void* a, uint32_t b, void* c, uint32_t d, uint64_t e) {return (int)F5(A, SIGFMT(B), N);}
+#define GO_iFpuppp(A, B, N)     static int my_##A##_##N(void* a, uint32_t b, void* c, void* d, void* e) {return (int)F5(A, SIGFMT(B), N);}
+#define GO_iFpUiUi(A, B, N)     static int my_##A##_##N(void* a, uint64_t b, int c, uint64_t d, int e) {return (int)F5(A, SIGFMT(B), N);}
+#define GO_iFpUupp(A, B, N)     static int my_##A##_##N(void* a, uint64_t b, uint32_t c, void* d, void* e) {return (int)F5(A, SIGFMT(B), N);}
+#define GO_iFppipi(A, B, N)     static int my_##A##_##N(void* a, void* b, int c, void* d, int e) {return (int)F5(A, SIGFMT(B), N);}
+#define GO_iFppipp(A, B, N)     static int my_##A##_##N(void* a, void* b, int c, void* d, void* e) {return (int)F5(A, SIGFMT(B), N);}
+#define GO_iFppupu(A, B, N)     static int my_##A##_##N(void* a, void* b, uint32_t c, void* d, uint32_t e) {return (int)F5(A, SIGFMT(B), N);}
+#define GO_iFppupp(A, B, N)     static int my_##A##_##N(void* a, void* b, uint32_t c, void* d, void* e) {return (int)F5(A, SIGFMT(B), N);}
+#define GO_iFppppu(A, B, N)     static int my_##A##_##N(void* a, void* b, void* c, void* d, uint32_t e) {return (int)F5(A, SIGFMT(B), N);}
+#define GO_iFppppp(A, B, N)     static int my_##A##_##N(void* a, void* b, void* c, void* d, void* e) {return (int)F5(A, SIGFMT(B), N);}
+#define GO_iFpiuupp(A, B, N)    static int my_##A##_##N(void* a, int b, uint32_t c, uint32_t d, void* e, void* f) {return (int)F6(A, SIGFMT(B), N);}
+#define GO_iFpupppp(A, B, N)    static int my_##A##_##N(void* a, uint32_t b, void* c, void* d, void* e, void* f) {return (int)F6(A, SIGFMT(B), N);}
+#define GO_iFpUiipp(A, B, N)    static int my_##A##_##N(void* a, uint64_t b, int c, int d, void* e, void* f) {return (int)F6(A, SIGFMT(B), N);}
+#define GO_iFpUuuLp(A, B, N)    static int my_##A##_##N(void* a, uint64_t b, uint32_t c, uint32_t d, size_t e, void* f) {return (int)F6(A, SIGFMT(B), N);}
+#define GO_iFpUUUup(A, B, N)    static int my_##A##_##N(void* a, uint64_t b, uint64_t c, uint64_t d, uint32_t e, void* f) {return (int)F6(A, SIGFMT(B), N);}
+#define GO_iFpUUUUp(A, B, N)    static int my_##A##_##N(void* a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, void* f) {return (int)F6(A, SIGFMT(B), N);}
+#define GO_iFppiipp(A, B, N)    static int my_##A##_##N(void* a, void* b, int c, int d, void* e, void* f) {return (int)F6(A, SIGFMT(B), N);}
+#define GO_iFppuuUp(A, B, N)    static int my_##A##_##N(void* a, void* b, uint32_t c, uint32_t d, uint64_t e, void* f) {return (int)F6(A, SIGFMT(B), N);}
+#define GO_iFppuuLp(A, B, N)    static int my_##A##_##N(void* a, void* b, uint32_t c, uint32_t d, size_t e, void* f) {return (int)F6(A, SIGFMT(B), N);}
+#define GO_iFppuupp(A, B, N)    static int my_##A##_##N(void* a, void* b, uint32_t c, uint32_t d, void* e, void* f) {return (int)F6(A, SIGFMT(B), N);}
+#define GO_iFppUUup(A, B, N)    static int my_##A##_##N(void* a, void* b, uint64_t c, uint64_t d, uint32_t e, void* f) {return (int)F6(A, SIGFMT(B), N);}
+#define GO_iFppUppp(A, B, N)    static int my_##A##_##N(void* a, void* b, uint64_t c, void* d, void* e, void* f) {return (int)F6(A, SIGFMT(B), N);}
+#define GO_iFpiiiuup(A, B, N)   static int my_##A##_##N(void* a, int b, int c, int d, uint32_t e, uint32_t f, void* g) {return (int)F7(A, SIGFMT(B), N);}
+#define GO_iFpuuuuup(A, B, N)   static int my_##A##_##N(void* a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t f, void* g) {return (int)F7(A, SIGFMT(B), N);}
+#define GO_iFpupiUpU(A, B, N)   static int my_##A##_##N(void* a, uint32_t b, void* c, int d, uint64_t e, void* f, uint64_t g) {return (int)F7(A, SIGFMT(B), N);}
+#define GO_iFpupiLpL(A, B, N)   static int my_##A##_##N(void* a, uint32_t b, void* c, int d, size_t e, void* f, size_t g) {return (int)F7(A, SIGFMT(B), N);}
+#define GO_iFpupuLpL(A, B, N)   static int my_##A##_##N(void* a, uint32_t b, void* c, uint32_t d, size_t e, void* f, size_t g) {return (int)F7(A, SIGFMT(B), N);}
+#define GO_iFpiiiuuup(A, B, N)  static int my_##A##_##N(void* a, int b, int c, int d, uint32_t e, uint32_t f, uint32_t g, void* h) {return (int)F8(A, SIGFMT(B), N);}
+#define GO_iFpuuuuuup(A, B, N)  static int my_##A##_##N(void* a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t f, uint32_t g, void* h) {return (int)F8(A, SIGFMT(B), N);}
+#define GO_iFpUuuLpUu(A, B, N)  static int my_##A##_##N(void* a, uint64_t b, uint32_t c, uint32_t d, size_t e, void* f, uint64_t g, uint32_t h) {return (int)F8(A, SIGFMT(B), N);}
+#define GO_iFppuuUpUu(A, B, N)  static int my_##A##_##N(void* a, void* b, uint32_t c, uint32_t d, uint64_t e, void* f, uint64_t g, uint32_t h) {return (int)F8(A, SIGFMT(B), N);}
+#define GO_iFppuuLpUu(A, B, N)  static int my_##A##_##N(void* a, void* b, uint32_t c, uint32_t d, size_t e, void* f, uint64_t g, uint32_t h) {return (int)F8(A, SIGFMT(B), N);}
+#define GO_uFpu(A, B, N)        static uint32_t my_##A##_##N(void* a, uint32_t b) {return (uint32_t)F2(A, SIGFMT(B), N);}
+#define GO_uFpU(A, B, N)        static uint32_t my_##A##_##N(void* a, uint64_t b) {return (uint32_t)F2(A, SIGFMT(B), N);}
+#define GO_uFpp(A, B, N)        static uint32_t my_##A##_##N(void* a, void* b) {return (uint32_t)F2(A, SIGFMT(B), N);}
+#define GO_uFpup(A, B, N)       static uint32_t my_##A##_##N(void* a, uint32_t b, void* c) {return (uint32_t)F3(A, SIGFMT(B), N);}
+#define GO_uFpupp(A, B, N)      static uint32_t my_##A##_##N(void* a, uint32_t b, void* c, void* d) {return (uint32_t)F4(A, SIGFMT(B), N);}
+#define GO_uFpubp(A, B, N)      static uint32_t my_##A##_##N(void* a, uint32_t b, void* c, void* d) {return (uint32_t)F4(A, SIGFMT(B), N);}
+#define GO_UFpi(A, B, N)        static uint64_t my_##A##_##N(void* a, int b) {return (uint64_t)F2(A, SIGFMT(B), N);}
+#define GO_UFpu(A, B, N)        static uint64_t my_##A##_##N(void* a, uint32_t b) {return (uint64_t)F2(A, SIGFMT(B), N);}
+#define GO_UFpp(A, B, N)        static uint64_t my_##A##_##N(void* a, void* b) {return (uint64_t)F2(A, SIGFMT(B), N);}
+#define GO_UFpUU(A, B, N)       static uint64_t my_##A##_##N(void* a, uint64_t b, uint64_t c) {return (uint64_t)F3(A, SIGFMT(B), N);}
+#define GO_UFpUui(A, B, N)      static uint64_t my_##A##_##N(void* a, uint64_t b, uint32_t c, int d) {return (uint64_t)F4(A, SIGFMT(B), N);}
+#define GO_UFppui(A, B, N)      static uint64_t my_##A##_##N(void* a, void* b, uint32_t c, int d) {return (uint64_t)F4(A, SIGFMT(B), N);}
+#define GO_UFppuu(A, B, N)      static uint64_t my_##A##_##N(void* a, void* b, uint32_t c, uint32_t d) {return (uint64_t)F4(A, SIGFMT(B), N);}
 
 #define SUPER(A, B, C, N)    \
 static uintptr_t my_##A##_fct_##N = 0;  \
@@ -552,27 +589,71 @@ static void* my_##A##_wrps[MAXN] = {my_##A##_0, my_##A##_1, my_##A##_2, my_##A##
 
 //vkGetInstanceProcAddr
 #define GO(B, A)   \
-static uintptr_t my_vkGetInstanceProcAddr_fct_##A = 0;                                                      \
-static void* my_vkGetInstanceProcAddr_##A(void* a, void* b)                                                 \
+static uintptr_t my_##B##_fct_##A = 0;                                                                      \
+static void* my_##B##_##A(void* a, void* b)                                                                 \
 {                                                                                                           \
     printf_dlsym(LOG_DEBUG, "my_vkGetInstanceProcAddr_%d(%p, %s) =>", A, a, b);                             \
-    uintptr_t addr = RunFunctionFmt(my_vkGetInstanceProcAddr_fct_##A, "pp", a, b);                          \
+    uintptr_t addr = RunFunctionFmt(my_##B##_fct_##A, "pp", a, b);                                          \
     printf_dlsym_prefix(0, LOG_DEBUG, " %p =>", (void*)addr);                                               \
     void* ret = wrapVulkanSymbol(&overlays[A], b, addr);                                                    \
     printf_dlsym_prefix(0, LOG_DEBUG, " %p\n", ret);                                                        \
     return ret;                                                                                             \
 }
 SUPER(vkGetInstanceProcAddr)
+SUPER(vkGetInstanceProcAddr_Layer)
 #undef GO
 //vkGetDeviceProcAddr
 #define GO(B, A)   \
-static uintptr_t my_vkGetDeviceProcAddr_fct_##A = 0;                                                        \
-static void* my_vkGetDeviceProcAddr_##A(void* a, void* b)                                                   \
+static uintptr_t my_##B##_fct_##A = 0;                                                                      \
+static void* my_##B##_##A(void* a, void* b)                                                                 \
 {                                                                                                           \
     printf_dlsym(LOG_DEBUG, "my_vkGetDeviceProcAddr_%d(%p, %s)\n", A, a, b);                                \
-    return wrapVulkanSymbol(&overlays[A], b, RunFunctionFmt(my_vkGetDeviceProcAddr_fct_##A, "pp", a, b));   \
+    return wrapVulkanSymbol(&overlays[A], b, RunFunctionFmt(my_##B##_fct_##A, "pp", a, b));                 \
 }
 SUPER(vkGetDeviceProcAddr)
+SUPER(vkGetDeviceProcAddr_Layer)
+#undef GO
+//vkGetPhysicalDeviceProcAddr
+// this one is virtual and used internaly by vkNegotiateLoaderLayerInterfaceVersion
+#define GO(B, A)   \
+static uintptr_t my_##B##_fct_##A = 0;                                                                      \
+static void* my_##B##_##A(void* a, void* b)                                                                 \
+{                                                                                                           \
+    printf_dlsym(LOG_DEBUG, "my_vkGetPhysicalDeviceProcAddr_%d(%p, %s) =>", A, a, b);                       \
+    uintptr_t addr = RunFunctionFmt(my_##B##_fct_##A, "pp", a, b);                                          \
+    printf_dlsym_prefix(0, LOG_DEBUG, " %p =>", (void*)addr);                                               \
+    void* ret = wrapVulkanSymbol(&overlays[A], b, addr);                                                    \
+    printf_dlsym_prefix(0, LOG_DEBUG, " %p\n", ret);                                                        \
+    return ret;                                                                                             \
+}
+SUPER(vkGetPhysicalDeviceProcAddr_Layer)
+#undef GO
+//vkNegotiateLoaderLayerInterfaceVersion
+#define GO(B, A)   \
+static uintptr_t my_vkNegotiateLoaderLayerInterfaceVersion_fct_##A = 0;                                     \
+static int my_vkNegotiateLoaderLayerInterfaceVersion_##A(void* a)                                           \
+{                                                                                                           \
+    printf_dlsym(LOG_DEBUG, "my_vkNegotiateLoaderLayerInterfaceVersion_%d(%p) =>", A, a);                   \
+    int ret = RunFunctionFmt(my_vkNegotiateLoaderLayerInterfaceVersion_fct_##A, "p", a);                    \
+    printf_dlsym_prefix(0, LOG_DEBUG, " %i\n", ret);                                                        \
+    if(!ret) {                                                                                              \
+        my_VkNegotiateLayerInterface_t* p = (my_VkNegotiateLayerInterface_t*)a;                             \
+        if(p->pfnGetInstanceProcAddr) {                                                                     \
+            my_vkGetInstanceProcAddr_Layer_fct_##A = (uintptr_t)p->pfnGetInstanceProcAddr;                  \
+            p->pfnGetInstanceProcAddr = my_vkGetInstanceProcAddr_Layer_##A;                                 \
+        }                                                                                                   \
+        if(p->pfnGetDeviceProcAddr) {                                                                       \
+            my_vkGetDeviceProcAddr_Layer_fct_##A = (uintptr_t)p->pfnGetDeviceProcAddr;                      \
+            p->pfnGetDeviceProcAddr = my_vkGetDeviceProcAddr_Layer_##A;                                     \
+        }                                                                                                   \
+        if(p->pfnGetPhysicalDeviceProcAddr) {                                                               \
+            my_vkGetPhysicalDeviceProcAddr_Layer_fct_##A = (uintptr_t)p->pfnGetPhysicalDeviceProcAddr;      \
+            p->pfnGetPhysicalDeviceProcAddr = my_vkGetPhysicalDeviceProcAddr_Layer_##A;                     \
+        }                                                                                                   \
+    }                                                                                                       \
+    return ret;                                                                                             \
+}
+SUPER(vkNegotiateLoaderLayerInterfaceVersion)
 #undef GO
 // All the CREATE
 #define GO(A, N)   \
@@ -864,6 +945,30 @@ static void addVulkanSymbol(my_vulkanoverlay_t* v, const char* name, uintptr_t* 
     kh_value(v->wrappers, k).f = f;
 }
 
+static char* getPairedSteamOverlayPath(const char* path)
+{
+    if(!my_context || !my_context->preload)
+        return NULL;
+    const char* name = strrchr(path, '/');
+    name = name?(name+1):path;
+    static char alt[4096];
+    for(int i=0; i<my_context->preload->size; ++i) {
+        const char* preload = GetPathLib(my_context->preload->libs[i]);
+        if(!preload)
+            continue;
+        const char* sep = strrchr(preload, '/');
+        if(!sep || strcmp(sep+1, "gameoverlayrenderer.so"))
+            continue;
+        size_t len = sep - preload + 1; // everything up to and including the last '/'
+        memcpy(alt, preload, len);
+        strcpy(alt+len, name);
+        // the sibling has to be another lib than the one asked for, and an x64 one
+        if(strcmp(alt, path) && FileIsX64ELF(alt))
+            return alt;
+    }
+    return NULL;
+}
+
 void* LoadVulkanOverlay(const char* path, int flags)
 {
     // find the local vulkan/implicit_layer.d
@@ -970,7 +1075,10 @@ void* LoadVulkanOverlay(const char* path, int flags)
             // my_dlopen it now
             if(v) {
                 x64emu_t* emu = thread_get_emu();
-                void* handle = my_dlopen(emu, path, flags);
+                char* paired = getPairedSteamOverlayPath(path);
+                if(paired)
+                    printf_log(LOG_INFO, "\tPaired with the preloaded overlay helper, using %s (instead of %s)\n", paired, path);
+                void* handle = my_dlopen(emu, paired?paired:path, flags);
                 if(!handle) {
                     printf_log(LOG_INFO, "\tFailed to open the lib\n");
                     // there was an error, cancel...
@@ -1019,6 +1127,12 @@ void* GetSymbolVulkanOverlay(void* g, const char* sym)
             if(!x64) return NULL;
             *my_vkGetInstanceProcAddr_fcts[idx] = x64;
             return my_vkGetInstanceProcAddr_wrps[idx];
+        }
+        if(!strcmp(name, "vkNegotiateLoaderLayerInterfaceVersion")) {
+            uintptr_t x64 = (uintptr_t)my_dlsym(emu, v->handle, sym);
+            if(!x64) return NULL;
+            *my_vkNegotiateLoaderLayerInterfaceVersion_fcts[idx] = x64;
+            return my_vkNegotiateLoaderLayerInterfaceVersion_wrps[idx];
         }
         
     }

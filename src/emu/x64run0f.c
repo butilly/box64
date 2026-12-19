@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#define _GNU_SOURCE
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +34,15 @@
 
 #include "modrm.h"
 
+static const base_segment_t* query_user_segment(x64emu_t* emu, uint16_t selector)
+{
+    unsigned index = selector >> 3;
+    if(index >= 16 || (selector & 0xfffc) == 0)
+        return NULL;
+    const base_segment_t* segment = (selector & 4) ? &emu->segldt[index] : &my_context->seggdt[index];
+    return segment->present ? segment : NULL;
+}
+
 #ifdef TEST_INTERPRETER
 uintptr_t Test0F(x64test_t *test, rex_t rex, uintptr_t addr, int *step)
 #else
@@ -62,45 +70,38 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
     switch(opcode) {
 
         case 0x00:
-            if(rex.is32bits) {          /* VERx Ed */
-                nextop = F8;
-                switch((nextop>>3)&7) {
-                    case 0:                 /* SLDT Ew */
-                        GETEW(0);
+            nextop = F8;
+            switch((nextop>>3)&7) {
+                case 0:                 /* SLDT Ew */
+                    GETEW(0);
+                    if(MODREG && !rex.is32bits)
+                        ED->q[0] = 0;
+                    else {
                         EW->word[0] = 0;
-                        if(MODREG)
-                            EW->word[1] = 0;
-                        break;
-                    case 1:                 /* STR Ew */
-                        GETEW(0);
-                        EW->word[0] = 0x7f; // dummy return
-                        if(MODREG)
-                            EW->word[1] = 0;
-                        break;
-                    case 4: //VERR
-                    case 5: //VERW
-                        GETEW(0);
-                        if(!EW->word[0])
-                            CLEAR_FLAG(F_ZF);
-                        else
-                            SET_FLAG(F_ZF); // should test if selector is ok
-                        break;
-                    default:
-                        return 0;
+                        if(MODREG) EW->word[1] = 0;
+                    }
+                    break;
+                case 1:                 /* STR Ew */
+                    if(!rex.is32bits) return 0;
+                    GETEW(0);
+                    EW->word[0] = 0x7f;
+                    if(MODREG) EW->word[1] = 0;
+                    break;
+                case 4:                 /* VERR Ew */
+                case 5: {               /* VERW Ew */
+                    GETEW(0);
+                    CHECK_FLAGS(emu);
+                    const base_segment_t* segment = query_user_segment(emu, EW->word[0]);
+                    int write = (nextop >> 3 & 7) == 5;
+                    if(segment && (write ? (segment->access & 0xa00) == 0x200
+                                         : (segment->access & 0xa00) != 0x800))
+                        SET_FLAG(F_ZF);
+                    else
+                        CLEAR_FLAG(F_ZF);
+                    break;
                 }
-            } else {
-                nextop = F8;
-                switch((nextop>>3)&7) {
-                    case 0:                 /* SLDT Ew */
-                        GETEW(0);
-                        if(MODREG)
-                            ED->q[0] = 0;
-                        else
-                            EW->word[0] = 0;
-                        break;
-                    default:
-                        return 0;
-                }
+                default:
+                    return 0;
             }
             break;
         case 0x01:                      /* XGETBV, SGDT, etc... */
@@ -177,20 +178,29 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
             }
             break;
 
-        case 0x03:                      /* LSL */
+        case 0x02:                      /* LAR */
+        case 0x03: {                    /* LSL */
             nextop = F8;
-            GETED(0);
+            GETEW(0);
             GETGD;
             CHECK_FLAGS(emu);
-            tmp32u = ED->word[0]>>3;
-            tmp8s = !!(ED->word[0]&4);
-            if (tmp32u >= 16 || !(tmp8s?emu->segldt[tmp32u].present:my_context->seggdt[tmp32u].present)) {
+            const base_segment_t* segment = query_user_segment(emu, EW->word[0]);
+            if(!segment) {
                 CLEAR_FLAG(F_ZF);
-            } else {
-                GD->dword[0] = tmp8s?emu->segldt[tmp32u].limit:my_context->seggdt[tmp32u].limit;
-                SET_FLAG(F_ZF);
+                break;
             }
+            uint32_t result = segment->limit;
+            if(opcode == 0x02)
+                result = segment->access;
+            else if(segment->access & (1u << 23))
+                result = (result << 12) | 0xfff;
+            if(rex.is66 && !rex.w)
+                GD->word[0] = result;
+            else
+                GD->q[0] = result;
+            SET_FLAG(F_ZF);
             break;
+        }
 
         case 0x05:                      /* SYSCALL */
             #ifndef TEST_INTERPRETER
@@ -271,7 +281,7 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
             if(MODREG) {
                 EmitSignal(emu, X64_SIGILL, (void*)R_RIP, 0);
             } else {
-                GETEX(0);
+                GETEX8(0);
                 GETGX;
                 EX->q[0] = GX->q[0];
             }
@@ -295,7 +305,7 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
             break;
         case 0x16:                      /* MOVHPS Gx,Ex */
             nextop = F8;               /* MOVLHPS Gx,Ex (Ex==reg) */
-            GETEX(0);
+            GETEX8(0);
             GETGX;
             GX->q[1] = EX->q[0];
             break;
@@ -304,7 +314,7 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
             if(MODREG) {
                 EmitSignal(emu, X64_SIGILL, (void*)R_RIP, 0);
             } else {
-                GETEX(0);
+                GETEX8(0);
                 GETGX;
                 EX->q[0] = GX->q[1];
             }
@@ -365,13 +375,16 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
             EX->q[0] = GX->q[0];
             EX->q[1] = GX->q[1];
             break;
-        case 0x2A:                      /* CVTPI2PS Gx, Em */
+        case 0x2A: {                      /* CVTPI2PS Gx, Em */
             nextop = F8;
             GETEM(0);
             GETGX;
+            int oldround = mxcsr_setround(emu);
             GX->f[0] = EM->sd[0];
             GX->f[1] = EM->sd[1];
-            break;
+            fesetround(oldround);
+        }
+        break;
         case 0x2B:                      /* MOVNTPS Ex,Gx */
             nextop = F8;
             if(MODREG) {
@@ -385,17 +398,17 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
             break;
         case 0x2C:                      /* CVTTPS2PI Gm, Ex */
             nextop = F8;
-            GETEX(0);
+            GETEX8(0);
             GETGM;
             tmp64s = EX->f[1];
-            if (tmp64s==(int32_t)tmp64s && !isnanf(EX->f[1]))
+            if (tmp64s==(int32_t)tmp64s && !isnan(EX->f[1]))
                 GM->sd[1] = (int32_t)tmp64s;
             else {
                 mxcsr_raise_invalid(emu);
                 GM->sd[1] = INT32_MIN;
             }
             tmp64s = EX->f[0];
-            if (tmp64s==(int32_t)tmp64s && !isnanf(EX->f[0]))
+            if (tmp64s==(int32_t)tmp64s && !isnan(EX->f[0]))
                 GM->sd[0] = (int32_t)tmp64s;
             else {
                 mxcsr_raise_invalid(emu);
@@ -405,10 +418,10 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
         case 0x2D:                      /* CVTPS2PI Gm, Ex */
             // rounding should be done; and indefinite integer should also be assigned if overflow or NaN/Inf
             nextop = F8;
-            GETEX(0);
+            GETEX8(0);
             GETGM;
             for(int i=1; i>=0; --i) {
-                if(isnanf(EX->f[i]))
+                if(isnan(EX->f[i]))
                     tmp64s = INT32_MIN;
                 else
                     switch(emu->mxcsr.f.MXCSR_RC) {
@@ -442,9 +455,9 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
         case 0x2F:                      /* COMISS Gx, Ex */
             RESET_FLAGS(emu);
             nextop = F8;
-            GETEX(0);
+            GETEX4(0);
             GETGX;
-            if(isnanf(GX->f[0]) || isnanf(EX->f[0])) {
+            if(isnan(GX->f[0]) || isnan(EX->f[0])) {
                 SET_FLAG(F_ZF); SET_FLAG(F_PF); SET_FLAG(F_CF);
             } else if(isgreater(GX->f[0], EX->f[0])) {
                 CLEAR_FLAG(F_ZF); CLEAR_FLAG(F_PF); CLEAR_FLAG(F_CF);
@@ -791,8 +804,10 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
             for(int i=0; i<4; ++i)
                 if (isnan(EX->f[i]))
                     GX->ud[i] = EX->ud[i] | 0x00400000;
+                else if (EX->f[i] < 0)
+                    GX->ud[i] = 0xffc00000; // -NAN: a float store lets clang -fno-math-errno fold this into sqrtf
                 else
-                    GX->f[i] = (EX->f[i] < 0) ? (-NAN) : sqrtf(EX->f[i]);
+                    GX->f[i] = sqrtf(EX->f[i]);
             fesetround(oldround);
         }
         break;
@@ -855,13 +870,13 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
             GETGX;
             int oldround = mxcsr_setround(emu);
             for(int i=0; i<4; ++i) {
-                if(isnanf(GX->f[i])) {
+                if(isnan(GX->f[i])) {
                     GX->ud[i] |= 0x00400000;
-                } else if(isnanf(EX->f[i])) {
+                } else if(isnan(EX->f[i])) {
                     GX->ud[i] = EX->ud[i] | 0x00400000;
                 } else {
                     GX->f[i] += EX->f[i];
-                    if(isnanf(GX->f[i])) GX->ud[i] |= 0x80000000;
+                    if(isnan(GX->f[i])) GX->ud[i] |= 0x80000000;
                 }
             }
             fesetround(oldround);
@@ -873,13 +888,13 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
             GETGX;
             int oldround = mxcsr_setround(emu);
             for(int i=0; i<4; ++i) {
-                if(isnanf(GX->f[i])) {
+                if(isnan(GX->f[i])) {
                     GX->ud[i] |= 0x00400000;
-                } else if(isnanf(EX->f[i])) {
+                } else if(isnan(EX->f[i])) {
                     GX->ud[i] = EX->ud[i] | 0x00400000;
                 } else {
                     GX->f[i] *= EX->f[i];
-                    if(isnanf(GX->f[i])) GX->ud[i] |= 0x80000000;
+                    if(isnan(GX->f[i])) GX->ud[i] |= 0x80000000;
                 }
             }
             fesetround(oldround);
@@ -887,11 +902,11 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
         break;
         case 0x5A:                      /* CVTPS2PD Gx, Ex */
             nextop = F8;
-            GETEX(0);
+            GETEX8(0);
             GETGX;
             #ifdef RV64
             for(int i=1; i>=0; --i) {
-                if(isnanf(EX->f[i]))
+                if(isnan(EX->f[i]))
                     GX->q[i] = ((uint64_t)(EX->ud[i] & 0x80000000) << 32)
                              | ((uint64_t)(EX->ud[i] & 0x007fffff) << 29)
                              | 0x7ff8000000000000ULL;
@@ -921,13 +936,13 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
             GETGX;
             int oldround = mxcsr_setround(emu);
             for(int i=0; i<4; ++i) {
-                if(isnanf(GX->f[i])) {
+                if(isnan(GX->f[i])) {
                     GX->ud[i] |= 0x00400000;
-                } else if(isnanf(EX->f[i])) {
+                } else if(isnan(EX->f[i])) {
                     GX->ud[i] = EX->ud[i] | 0x00400000;
                 } else {
                     GX->f[i] -= EX->f[i];
-                    if(isnanf(GX->f[i])) GX->ud[i] |= 0x80000000;
+                    if(isnan(GX->f[i])) GX->ud[i] |= 0x80000000;
                 }
             }
             fesetround(oldround);
@@ -948,13 +963,13 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
             GETGX;
             int oldround = mxcsr_setround(emu);
             for(int i=0; i<4; ++i) {
-                if(isnanf(GX->f[i])) {
+                if(isnan(GX->f[i])) {
                     GX->ud[i] |= 0x00400000;
-                } else if(isnanf(EX->f[i])) {
+                } else if(isnan(EX->f[i])) {
                     GX->ud[i] = EX->ud[i] | 0x00400000;
                 } else {
                     GX->f[i] /= EX->f[i];
-                    if(isnanf(GX->f[i])) GX->ud[i] |= 0x80000000;
+                    if(isnan(GX->f[i])) GX->ud[i] |= 0x80000000;
                 }
             }
             fesetround(oldround);
@@ -1447,11 +1462,15 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
                     ED->dword[0] = emu->mxcsr.x32;
                     break;
                 case 4:                 /* XSAVE Ed */
+                case 6:                 /* XSAVEOPT Ed */
                     _GETED(0);
                     #ifdef TEST_INTERPRETER
                     emu->sw.f.F87_TOP = emu->top&7;
                     #else
-                    fpu_xsave(emu, ED, rex.is32bits);
+                    if(((uintptr_t)ED) & 63)
+                        EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0xbad0);
+                    else
+                        fpu_xsave(emu, ED, rex.is32bits);
                     #endif
                     break;
                 case 5:                 /* XRSTOR Ed */
@@ -1839,7 +1858,7 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
             break;
         case 0xC4:                      /* PINSRW Gm,Ew,Ib */
             nextop = F8;
-            GETED(1);
+            GETE2(1);
             GETGM;
             tmp8u = F8;
             GM->uw[tmp8u&3] = ED->word[0];   // only low 16bits
@@ -1939,6 +1958,16 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
                                 R_RDX = tmp32u2;
                             }
                         }
+                        break;
+                    case 4: /* XSAVEC Ed */
+                        #ifdef TEST_INTERPRETER
+                        emu->sw.f.F87_TOP = emu->top & 7;
+                        #else
+                        if(((uintptr_t)ED) & 63)
+                            EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0xbad0);
+                        else
+                            fpu_xsavec(emu, ED, rex.is32bits);
+                        #endif
                         break;
                     default:
                         return 0;

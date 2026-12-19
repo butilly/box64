@@ -230,7 +230,7 @@ GOW2(dl_iterate_phdr, iEEpp, my_dl_iterate_phdr) //%%
 // _dl_vsym
 GOW(dn_expand, iFppppi)
 //GOW(dngettext, pEpppu)
-//GOM(dprintf, iEEipV)
+GOM(dprintf, iEEipV)    //%%
 GOM(__dprintf_chk, iEEiipV)	//%%
 GO(drand48, dEv)
 // drand48_r
@@ -1287,6 +1287,7 @@ GOW(pipe2, iEpO) // assuming this works the same as pipe, so pointer for array o
 // pmap_unset
 GOW(poll, iEpLi)    // poll have an array of struct as 1st argument
 GO(__poll, iEpLi)
+GOM(__ppoll64, iFEpupp)
 GO(popen, SEpp)
 GO(posix_fadvise, iEilli)
 GO(posix_fadvise64, iEiIIi)
@@ -1437,21 +1438,21 @@ GO(removexattr, iEpp)
 // remque
 GO(rename, iEpp)
 GO(renameat, iEipip)
-//GO(renameat2, iEipipu)
+GOM(renameat2, iFEipipu)
 // _res // type B
 //GOW(re_search, iEppiiip)
 //GOW(re_search_2, iEppipiiipi)
 // re_set_registers // Weak
 GOW(re_set_syntax, LEL)
 // _res_hconf   // type B
-GO(__res_iclose, vEpi)
+GOM(__res_iclose, vEEpi)
 GO(__res_init, iEv)
 //GO(__res_maybe_init, iEpi)
-GO(__res_nclose, vEp)
-GO(__res_ninit, iEp)
+GOM(__res_nclose, vEEp)
+GOM(__res_ninit, iEEp)
 //DATA(__resp, 4)
-GOW(res_nquery, iFppiipi)
-GOW(res_nsearch, iFppiipi)
+GOWM(res_nquery, iEEppiipi)
+GOWM(res_nsearch, iEEppiipi)
 // __res_randomid
 GOM(__res_state, pEEv)
 //DATA(re_syntax_options, 4)    // type B

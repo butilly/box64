@@ -26,13 +26,39 @@
 #include "dynarec_next.h"
 #include "gdbjit.h"
 #include "khash.h"
+#ifdef WOA
+NTSYSAPI NTSTATUS NTAPI NtFlushInstructionCache(HANDLE process, const void* base, SIZE_T size);
+#endif
+#ifndef WIN32
+#include "hbreak.h"
+#endif
 
 KHASH_MAP_INIT_INT64(table64, uint32_t)
 KHASH_SET_INIT_INT64(nextset)
 KHASH_MAP_INIT_INT64(jumpaddr, int)
 
-static kh_nextset_t* khnextset = NULL;
-static kh_jumpaddr_t* khjumpaddr = NULL;
+#define PEEK_FLAGS_INSTS 16
+
+typedef struct peek_flags_state_s {
+    dynarec_native_t dyn;
+    instruction_native_t insts[PEEK_FLAGS_INSTS + 2];
+    int jmps[PEEK_FLAGS_INSTS + 2];
+    uintptr_t next[PEEK_FLAGS_INSTS + 2];
+} peek_flags_state_t;
+
+typedef struct dynarec_workspace_s {
+    instruction_native_t insts[MAX_INSTS + 2];
+    int jmps[MAX_INSTS + 2];
+    uintptr_t next[MAX_INSTS + 2];
+    callret_t callrets[MAX_INSTS + 2];
+    int preds[MAX_INSTS * 2 + 2]; // each conditional jump can contribute two edges.
+    kh_nextset_t* nextset;
+    kh_jumpaddr_t* jumpaddr;
+    peek_flags_state_t peek_flags;
+} dynarec_workspace_t;
+
+// Local compilation reuses this workspace under mutex_dyndump.
+static dynarec_workspace_t runtime_workspace;
 
 void printf_x64_instruction(dynarec_native_t* dyn, zydis_dec_t* dec, instruction_x64_t* inst, const char* name) {
     uint8_t *ip = (uint8_t*)inst->addr;
@@ -78,7 +104,7 @@ void add_next(dynarec_native_t* dyn, uintptr_t addr)
     if (!BOX64DRENV(dynarec_bigblock))
         return;
     int ret;
-    kh_put(nextset, khnextset, addr, &ret);
+    kh_put(nextset, dyn->workspace->nextset, addr, &ret);
     if(!ret)
         return;
     // add slots
@@ -95,9 +121,10 @@ uintptr_t get_closest_next(dynarec_native_t *dyn, uintptr_t addr) {
         uintptr_t next = dyn->next[i];
         if(!next || next<addr) {
             if (next && !dyn->peeking_flags) {
-                khint_t k = kh_get(nextset, khnextset, next);
-                if(k != kh_end(khnextset))
-                    kh_del(nextset, khnextset, k);
+                kh_nextset_t* next_set = dyn->workspace->nextset;
+                khint_t k = kh_get(nextset, next_set, next);
+                if(k != kh_end(next_set))
+                    kh_del(nextset, next_set, k);
             }
             dyn->next[i] = dyn->next[--dyn->next_sz];
             continue;
@@ -115,12 +142,11 @@ void add_jump(dynarec_native_t *dyn, int ninst) {
     }
     dyn->jmps[dyn->jmp_sz++] = ninst;
     if (dyn->insts[ninst].x64.jmp && !dyn->peeking_flags) {
-        if(!khjumpaddr)
-            khjumpaddr = kh_init(jumpaddr);
+        kh_jumpaddr_t* jump_map = dyn->workspace->jumpaddr;
         int ret;
-        khint_t k = kh_put(jumpaddr, khjumpaddr, dyn->insts[ninst].x64.jmp, &ret);
+        khint_t k = kh_put(jumpaddr, jump_map, dyn->insts[ninst].x64.jmp, &ret);
         if(ret > 0)
-            kh_value(khjumpaddr, k) = ninst;
+            kh_value(jump_map, k) = ninst;
     }
 }
 int get_first_jump(dynarec_native_t *dyn, int next) {
@@ -129,10 +155,11 @@ int get_first_jump(dynarec_native_t *dyn, int next) {
     return get_first_jump_addr(dyn, dyn->insts[next].x64.addr);
 }
 int get_first_jump_addr(dynarec_native_t *dyn, uintptr_t next) {
-    if (khjumpaddr && !dyn->peeking_flags) {
-        khint_t k = kh_get(jumpaddr, khjumpaddr, next);
-        if(k != kh_end(khjumpaddr)) {
-            int ninst = kh_value(khjumpaddr, k);
+    if (!dyn->peeking_flags) {
+        kh_jumpaddr_t* jump_map = dyn->workspace->jumpaddr;
+        khint_t k = kh_get(jumpaddr, jump_map, next);
+        if(k != kh_end(jump_map)) {
+            int ninst = kh_value(jump_map, k);
             if(ninst >= 0 && ninst < dyn->size && dyn->insts[ninst].x64.jmp == next)
                 return ninst;
         }
@@ -345,17 +372,14 @@ static int updateNeed(dynarec_native_t* dyn, int ninst, uint8_t need) {
 }
 
 void* current_helper = NULL;
-static int static_jmps[MAX_INSTS+2];
-static uintptr_t static_next[MAX_INSTS+2];
-static instruction_native_t static_insts[MAX_INSTS+2] = {0};
-static callret_t static_callrets[MAX_INSTS+2] = {0};
-static int static_preds[MAX_INSTS*2+2]; // for the worst case scenario were all instructions are conditional jumps
 void* redundant_helper = NULL;
 // TODO: ninst could be a uint16_t instead of an int, that could same some temp. memory
 
 void ClearCache(void* start, size_t len)
 {
-#if defined(ARM64)
+#ifdef WOA
+    NtFlushInstructionCache((HANDLE)(intptr_t)-1, start, len);
+#elif defined(ARM64)
     // manually clear cache, I have issue with regular function on Ampere with kernel 6.12.4
     uintptr_t xstart = (uintptr_t)start;
     uintptr_t xend = (uintptr_t)start + len + 1;
@@ -399,6 +423,14 @@ void CancelBlock64(int need_lock)
         mutex_lock(&my_context->mutex_dyndump);
     dynarec_native_t* helper = (dynarec_native_t*)current_helper;
     if(helper) {
+        #ifdef GDBJIT
+        if(helper->gdbjit_block) {
+            GdbJITBlockFree((gdbjit_block_t*)helper->gdbjit_block);
+            helper->gdbjit_block = NULL;
+            if(helper->dynablock)
+                helper->dynablock->gdbjit_block = NULL;
+        }
+        #endif
         if(helper->dynablock && helper->dynablock->actual_block) {
             FreeDynarecMap((uintptr_t)helper->dynablock->actual_block);
             helper->dynablock->actual_block = NULL;
@@ -415,358 +447,6 @@ uintptr_t native_pass0(dynarec_native_t* dyn, uintptr_t addr, int alternate, int
 uintptr_t native_pass1(dynarec_native_t* dyn, uintptr_t addr, int alternate, int is32bits, int inst_max);
 uintptr_t native_pass2(dynarec_native_t* dyn, uintptr_t addr, int alternate, int is32bits, int inst_max);
 uintptr_t native_pass3(dynarec_native_t* dyn, uintptr_t addr, int alternate, int is32bits, int inst_max);
-
-#ifdef HAVE_LEAFCALL
-#define LEAFCALL_MAX_INSTS       128
-#define LEAFCALL_MAX_BYTES       4096
-#define LEAFCALL_MAX_EMBEDDEDS   32
-#define LEAFCALL_MAX_TOTAL_INSTS 512
-
-typedef struct leafcall_peek_s {
-    dynarec_native_t dyn;
-    instruction_native_t insts[LEAFCALL_MAX_INSTS + 2];
-    int jmps[LEAFCALL_MAX_INSTS + 2];
-    uintptr_t next[LEAFCALL_MAX_INSTS + 2];
-} leafcall_peek_t;
-
-typedef struct leafcall_analysis_s {
-    uintptr_t work[LEAFCALL_MAX_INSTS];
-    uintptr_t decoded[LEAFCALL_MAX_INSTS];
-    uint8_t decoded_len[LEAFCALL_MAX_INSTS];
-    instruction_native_t* decoded_inst;
-    uintptr_t body_start;
-    uintptr_t body_end;
-    int work_size;
-    int decoded_size;
-    int saw_ret;
-    int reads_rsp;
-    int implicit_rsp;
-    int failed;
-} leafcall_analysis_t;
-
-typedef struct leaf_embedded_s {
-    dynarec_native_t dyn;
-} leaf_embedded_t;
-
-static leaf_embedded_t static_leaf_embeddeds[LEAFCALL_MAX_EMBEDDEDS];
-static instruction_native_t static_leafinsts[LEAFCALL_MAX_TOTAL_INSTS + LEAFCALL_MAX_EMBEDDEDS];
-static int static_leafjmps[LEAFCALL_MAX_TOTAL_INSTS];
-static int static_leafpreds[LEAFCALL_MAX_TOTAL_INSTS * 2];
-static instsize_t static_leaf_instsize[LEAFCALL_INSTSIZE_SCRATCH];
-static int static_leaf_embedded_count;
-static int static_leafinst_count;
-static int static_leafdecoded_count;
-static int static_leafpred_count;
-
-static int leafcall_readable(uintptr_t addr, uintptr_t size)
-{
-    if (!size)
-        return 1;
-    uintptr_t end = addr + size - 1;
-    if (end < addr)
-        return 0;
-    uintptr_t cur = addr;
-    while (1) {
-        uint32_t prot = getProtection(cur);
-        if ((prot & (PROT_READ | PROT_EXEC)) != (PROT_READ | PROT_EXEC))
-            return 0;
-        uintptr_t page_end = (cur & ~(box64_pagesize - 1)) + box64_pagesize - 1;
-        if (end <= page_end)
-            return 1;
-        cur = page_end + 1;
-    }
-}
-
-static int leafcall_seen(const leafcall_analysis_t* scan, uintptr_t addr)
-{
-    for (int i = 0; i < scan->decoded_size; ++i)
-        if (scan->decoded[i] == addr)
-            return 1;
-    return 0;
-}
-
-static int leafcall_queue_jump(leafcall_analysis_t* scan, uintptr_t addr, uintptr_t continuation)
-{
-    if (!addr || addr == continuation)
-        return 0;
-    if (addr < scan->body_start || addr >= scan->body_end)
-        return 0;
-    if (leafcall_seen(scan, addr))
-        return 1;
-    for (int i = 0; i < scan->work_size; ++i)
-        if (scan->work[i] == addr)
-            return 1;
-    if (scan->work_size >= LEAFCALL_MAX_INSTS)
-        return 0;
-    scan->work[scan->work_size++] = addr;
-    return 1;
-}
-
-static int leafcall_check_segment(leafcall_analysis_t* scan, uintptr_t entry, uintptr_t continuation, int is32bits)
-{
-    if (!leafcall_readable(entry, 1) || leafcall_seen(scan, entry))
-        return leafcall_seen(scan, entry);
-
-    leafcall_peek_t peek;
-    memset(&peek, 0, sizeof(peek));
-    dynarec_native_t* dyn = &peek.dyn;
-    dyn->start = entry;
-    dyn->end = entry + LEAFCALL_MAX_BYTES;
-    if (dyn->end < entry)
-        return 0;
-    uintptr_t mapped = SizeFileMapped(entry);
-    if (mapped && mapped < LEAFCALL_MAX_BYTES)
-        dyn->end = entry + mapped;
-    dyn->cap = LEAFCALL_MAX_INSTS + 2;
-    dyn->insts = peek.insts;
-    dyn->jmp_cap = LEAFCALL_MAX_INSTS + 2;
-    dyn->jmps = peek.jmps;
-    dyn->next_cap = LEAFCALL_MAX_INSTS + 2;
-    dyn->next = peek.next;
-    dyn->env = GetCurEnvByAddr(entry);
-    dyn->is_file_mapped = IsAddrElfOrFileMapped(entry);
-    dyn->peeking_flags = 1;
-
-    uintptr_t end = native_pass0(dyn, entry, 0, is32bits, LEAFCALL_MAX_INSTS);
-    if (dyn->size <= 0 || dyn->size > LEAFCALL_MAX_INSTS || end < entry)
-        return 0;
-
-    for (int i = 0; i < dyn->size; ++i) {
-        instruction_x64_t* inst = &dyn->insts[i].x64;
-        uintptr_t ip = inst->addr;
-        uintptr_t next = (i + 1 < dyn->size) ? dyn->insts[i + 1].x64.addr : end;
-        if (ip == continuation || ip < scan->body_start || next > scan->body_end)
-            return 0;
-        if (leafcall_seen(scan, ip))
-            continue;
-        if (scan->decoded_size >= LEAFCALL_MAX_INSTS)
-            return 0;
-        scan->decoded[scan->decoded_size] = ip;
-        scan->decoded_len[scan->decoded_size] = next - ip;
-        if (scan->decoded_inst) {
-            scan->decoded_inst[scan->decoded_size] = dyn->insts[i];
-            scan->decoded_inst[scan->decoded_size].pred = NULL;
-            scan->decoded_inst[scan->decoded_size].pred_sz = 0;
-        }
-        ++scan->decoded_size;
-
-        if (dyn->insts[i].host_call)
-            return 0;
-
-        if (inst->leaf_kind == LEAF_KIND_CALL)
-            return 0;
-
-        int implicit_rsp = (inst->leaf_rsp & LEAF_RSP_PUSHPOP) ? 1 : 0;
-        if (implicit_rsp) scan->implicit_rsp = 1;
-
-        if (inst->leaf_kind == LEAF_KIND_RET) {
-            scan->saw_ret = 1;
-            continue;
-        }
-
-        uint16_t sp_bits = (dyn->insts[i].up32_read | dyn->insts[i].up32_write64 | dyn->insts[i].up32_write32 | dyn->insts[i].up32_zero) & (1u << _SP);
-        if ((inst->leaf_rsp & LEAF_RSP_REF) || (!implicit_rsp && sp_bits))
-            scan->reads_rsp = 1;
-
-        if (!inst->has_next) {
-            if (!inst->jmp || inst->jmp_cond)
-                return 0;
-            if (!leafcall_queue_jump(scan, inst->jmp, continuation))
-                return 0;
-            continue;
-        }
-        if (inst->jmp) {
-            if (!inst->jmp_cond || !leafcall_queue_jump(scan, inst->jmp, continuation))
-                return 0;
-        }
-    }
-    return 1;
-}
-
-static int leafcall_analyze_leaf(leafcall_analysis_t* scan, uintptr_t target, uintptr_t continuation, int is32bits, instruction_native_t* decoded_inst)
-{
-    memset(scan, 0, sizeof(*scan));
-    scan->decoded_inst = decoded_inst;
-    scan->body_start = target;
-    scan->body_end = target + LEAFCALL_MAX_BYTES;
-    if (scan->body_end < target)
-        return 0;
-    uintptr_t mapped = SizeFileMapped(target);
-    if (mapped && mapped < LEAFCALL_MAX_BYTES)
-        scan->body_end = target + mapped;
-    scan->work[scan->work_size++] = target;
-    while (scan->work_size && !scan->failed) {
-        uintptr_t entry = scan->work[--scan->work_size];
-        if (!leafcall_check_segment(scan, entry, continuation, is32bits))
-            scan->failed = 1;
-    }
-    if (scan->failed || !scan->saw_ret || !scan->decoded_size)
-        return 0;
-
-    for (int i = 1; i < scan->decoded_size; ++i) {
-        uintptr_t addr = scan->decoded[i];
-        uint8_t len = scan->decoded_len[i];
-        instruction_native_t inst;
-        if (decoded_inst)
-            inst = decoded_inst[i];
-        int j = i;
-        while (j && scan->decoded[j - 1] > addr) {
-            scan->decoded[j] = scan->decoded[j - 1];
-            scan->decoded_len[j] = scan->decoded_len[j - 1];
-            if (decoded_inst)
-                decoded_inst[j] = decoded_inst[j - 1];
-            --j;
-        }
-        scan->decoded[j] = addr;
-        scan->decoded_len[j] = len;
-        if (decoded_inst)
-            decoded_inst[j] = inst;
-    }
-    if (scan->decoded[0] != target)
-        return 0;
-    for (int i = 1; i < scan->decoded_size; ++i)
-        if (scan->decoded[i] < scan->decoded[i - 1] + scan->decoded_len[i - 1])
-            return 0;
-    return 1;
-}
-
-static int leaf_embedded_find(const instruction_native_t* insts, int size, uintptr_t addr)
-{
-    int low = 0;
-    int high = size - 1;
-    while (low <= high) {
-        int mid = (low + high) / 2;
-        if (insts[mid].x64.addr == addr)
-            return mid;
-        if (insts[mid].x64.addr < addr)
-            low = mid + 1;
-        else
-            high = mid - 1;
-    }
-    return -1;
-}
-
-static int leaf_embedded_build(uintptr_t target, uintptr_t continuation, int is32bits, uint8_t* embedded_id)
-{
-    instruction_native_t decoded[LEAFCALL_MAX_INSTS + 2];
-    leafcall_analysis_t scan;
-    if (!embedded_id || static_leaf_embedded_count >= LEAFCALL_MAX_EMBEDDEDS || BOX64ENV(dynarec_test) || BOX64ENV(dynarec_trace))
-        return 0;
-#ifdef HAVE_ALTJUMP
-    if (getAlternateJump((void*)target, is32bits))
-        return 0;
-#endif
-    if (!leafcall_analyze_leaf(&scan, target, continuation, is32bits, decoded))
-        return 0;
-    if (static_leafdecoded_count + scan.decoded_size > LEAFCALL_MAX_TOTAL_INSTS || static_leafinst_count + scan.decoded_size + 1 > (int)(sizeof(static_leafinsts) / sizeof(static_leafinsts[0])))
-        return 0;
-
-    leaf_embedded_t* embedded = &static_leaf_embeddeds[static_leaf_embedded_count];
-    memset(embedded, 0, sizeof(*embedded));
-    dynarec_native_t* leaf = &embedded->dyn;
-    leaf->insts = &static_leafinsts[static_leafinst_count];
-    memcpy(leaf->insts, decoded, scan.decoded_size * sizeof(decoded[0]));
-    memset(&leaf->insts[scan.decoded_size], 0, sizeof(leaf->insts[scan.decoded_size]));
-    leaf->size = scan.decoded_size;
-    leaf->cap = scan.decoded_size + 1;
-    leaf->start = target;
-    leaf->end = scan.decoded[scan.decoded_size - 1] + scan.decoded_len[scan.decoded_size - 1];
-    leaf->isize = leaf->end - target;
-    leaf->env = GetCurEnvByAddr(target);
-    leaf->is_file_mapped = IsAddrElfOrFileMapped(target);
-    leaf->peeking_flags = 2;
-    leaf->inline_leaf = 1;
-    leaf->inline_is32bits = is32bits;
-    leaf->inline_rsp = scan.reads_rsp ? 0 : (scan.implicit_rsp ? (is32bits ? 4 : 8) : -(is32bits ? 4 : 8));
-    leaf->instsize = static_leaf_instsize;
-    leaf->jmps = &static_leafjmps[static_leafdecoded_count];
-    leaf->jmp_cap = scan.decoded_size;
-
-    for (int i = 0; i < leaf->size; ++i) {
-        instruction_native_t* inst = &leaf->insts[i];
-        inst->x64.size = scan.decoded_len[i];
-        inst->x64.alive = 0;
-        inst->x64.jmp_insts = -1;
-        inst->pred = NULL;
-        inst->pred_sz = 0;
-        if (inst->x64.has_next) {
-            if (i + 1 >= leaf->size || inst->x64.addr + inst->x64.size != leaf->insts[i + 1].x64.addr)
-                return 0;
-        }
-        if (inst->x64.jmp) {
-            int target_inst = leaf_embedded_find(leaf->insts, leaf->size, inst->x64.jmp);
-            if (target_inst < 0)
-                return 0;
-            inst->x64.jmp_insts = target_inst;
-            inst->barrier_maybe = 0;
-            leaf->jmps[leaf->jmp_sz++] = i;
-        }
-        int isret = (inst->x64.leaf_kind == LEAF_KIND_RET);
-        if (isret)
-            inst->x64.need_after |= X_PEND;
-    }
-    leaf->insts[leaf->size].x64.addr = leaf->end;
-
-    sizePredecessors(leaf);
-    int predecessor_count = 0;
-    for (int i = 0; i < leaf->size; ++i)
-        predecessor_count += leaf->insts[i].pred_sz;
-    if (static_leafpred_count + predecessor_count > (int)(sizeof(static_leafpreds) / sizeof(static_leafpreds[0])))
-        return 0;
-    leaf->predecessor = &static_leafpreds[static_leafpred_count];
-    fillPredecessors(leaf);
-    for (int i = 0; i < leaf->size; ++i)
-        if (!leaf->insts[i].x64.alive)
-            return 0;
-
-    PREUPDATE_SPECIFICS(leaf);
-    int pos = leaf->size - 1;
-    while (pos >= 0)
-        pos = updateNeed(leaf, pos, 0);
-    updateUpperLiveness(leaf);
-    updateRspMerge(leaf, is32bits);
-    UPDATE_SPECIFICS(leaf);
-
-    static_leafinst_count += leaf->size + 1;
-    static_leafdecoded_count += leaf->size;
-    static_leafpred_count += predecessor_count;
-    *embedded_id = ++static_leaf_embedded_count;
-    return 1;
-}
-
-static void leaf_embedded_reset(dynarec_native_t* dyn)
-{
-    static_leaf_embedded_count = 0;
-    static_leafinst_count = 0;
-    static_leafdecoded_count = 0;
-    static_leafpred_count = 0;
-    memset(static_leaf_embeddeds, 0, sizeof(static_leaf_embeddeds));
-    dyn->leaf_embeddeds = static_leaf_embeddeds;
-}
-
-void* dynarec_get_leaf_embedded(void* owner, int ninst)
-{
-    dynarec_native_t* dyn = owner;
-    if (!dyn || !dyn->leaf_embeddeds || ninst < 0 || ninst >= dyn->size)
-        return NULL;
-    int embedded_id = dyn->insts[ninst].x64.leaf_embedded;
-    if (embedded_id <= 0 || embedded_id > static_leaf_embedded_count)
-        return NULL;
-    leaf_embedded_t* embeddeds = dyn->leaf_embeddeds;
-    return &embeddeds[embedded_id - 1].dyn;
-}
-#endif
-
-#define PEEK_FLAGS_INSTS 16
-
-typedef struct peek_flags_state_s {
-    dynarec_native_t dyn;
-    instruction_native_t insts[PEEK_FLAGS_INSTS + 2];
-    int jmps[PEEK_FLAGS_INSTS + 2];
-    uintptr_t next[PEEK_FLAGS_INSTS + 2];
-} peek_flags_state_t;
-
-static peek_flags_state_t peek_flags_state;
 
 static int peek_flags_readable(uintptr_t addr)
 {
@@ -805,22 +485,24 @@ int interblock_flags_needed(dynarec_native_t* dyn, uintptr_t addr, int is32bits)
     if (!peek_flags_readable(addr))
         return 1;
 
-    if (current_helper && ((dynarec_native_t*)current_helper)->start == addr)
+    if (dyn->start == addr)
         return 1;
 
-    memset(&peek_flags_state, 0, sizeof(peek_flags_state));
-    dynarec_native_t* peek_dyn = &peek_flags_state.dyn;
+    peek_flags_state_t* peek = &dyn->workspace->peek_flags;
+    memset(peek, 0, sizeof(*peek));
+    dynarec_native_t* peek_dyn = &peek->dyn;
 
+    peek_dyn->workspace = dyn->workspace;
     peek_dyn->start = addr;
     peek_dyn->end = addr + SizeFileMapped(addr);
     if (peek_dyn->end == peek_dyn->start)
         peek_dyn->end = (uintptr_t)~0ULL;
     peek_dyn->cap = PEEK_FLAGS_INSTS + 2;
-    peek_dyn->insts = peek_flags_state.insts;
+    peek_dyn->insts = peek->insts;
     peek_dyn->jmp_cap = PEEK_FLAGS_INSTS + 2;
-    peek_dyn->jmps = peek_flags_state.jmps;
+    peek_dyn->jmps = peek->jmps;
     peek_dyn->next_cap = PEEK_FLAGS_INSTS + 2;
-    peek_dyn->next = peek_flags_state.next;
+    peek_dyn->next = peek->next;
     peek_dyn->env = GetCurEnvByAddr(addr);
     if (peek_dyn->env && (peek_dyn->env->dynarec_test || peek_dyn->env->dynarec_trace))
         return 1;
@@ -871,21 +553,148 @@ dynablock_t* CreateEmptyBlock(uintptr_t addr, int is32bits, int is_new) {
     return block;
 }
 
-dynablock_t* FillBlock64(uintptr_t addr, int is32bits, int inst_max, int is_new, int noalt) {
-    /*
-        A Block must have this layout:
+/*
+ * A dynablock uses one allocation. Offsets are relative to its start.
+ *
+ * 0 - Pointer to the dynablock_t
+ * sizeof(void*) - Native instructions, padded to 8 bytes
+ * layout.table64 - 64-bit literals
+ * layout.jmpnext - Fallback entry for block validation. Its JMPNEXT_SIZE bytes contain a second dynablock_t pointer, the native jump stub, and the target pointer.
+ * layout.instsize - Compressed guest and native instruction lengths
+ * layout.arch - Optional architecture-specific recovery metadata
+ * layout.callrets - CALLRET patch sites
+ * layout.dynablock - The dynablock_t, aligned to 8 bytes
+ * layout.relocs - Optional relocation records
+ *
+ * An empty block holds only the fallback entry and the dynablock_t.
+ * Its stub targets native_epilog instead of native_next.
+ */
+typedef struct block_layout_s {
+    size_t native_size;
+    size_t table64;
+    size_t jmpnext;
+    size_t instsize;
+    size_t arch;
+    size_t callrets;
+    size_t dynablock;
+    size_t relocs;
+    size_t total;
+} block_layout_t;
 
-        0x0000..0x0007  : dynablock_t* : self
-        0x0008..8+4*n   : actual Native instructions, (n is the total number)
-        A ..    A+8*n   : Table64: n 64bits values
-        B ..    B+7     : dynablock_t* : self (as part of JmpNext, that simulate another block)
-        B+8 ..  B+8+m   : Native code for jmpnext (or jmp epilog in case of empty block), m depends on arch
-        B+J-8.. B+J-1   : jmpnext (or jmp_epilog) address. jumpnext is used when the block needs testing
-                           (J = JMPNEXT_SIZE, varies by architecture)
-        B+J ..  B+J+sz  : instsize (compressed array with each instruction length on x64 and native side)
-        C ..    C+sz    : arch: arch specific info (likes flags info) per inst (can be absent)
+static block_layout_t get_dynablock_layout(dynarec_native_t* dyn, size_t native_size)
+{
+    block_layout_t layout;
+    layout.native_size = native_size;
+    layout.table64 = sizeof(void*) + layout.native_size;
+    layout.jmpnext = layout.table64 + dyn->table64size * sizeof(uint64_t);
+    layout.instsize = layout.jmpnext + JMPNEXT_SIZE;
+    size_t instsize_bytes = (dyn->insts_size + 2) * sizeof(instsize_t);
+    layout.arch = layout.instsize + ((instsize_bytes + 7) & ~(size_t)7);
+    layout.callrets = layout.arch + ARCH_SIZE(dyn);
+    size_t callrets_end = layout.callrets + dyn->callret_size * sizeof(callret_t);
+    layout.dynablock = (callrets_end + 7) & ~(size_t)7;
+    layout.relocs = layout.dynablock + sizeof(dynablock_t);
+    layout.total = layout.relocs + dyn->reloc_size * sizeof(uint32_t);
+    return layout;
+}
 
-    */
+static dynablock_t* alloc_block(dynarec_native_t* dyn, const block_layout_t* layout, uintptr_t entry, int is_new)
+{
+    uint8_t* buffer = (uint8_t*)AllocDynarecMap(entry, layout->total, is_new);
+    if(!buffer) {
+        dynarec_log(LOG_INFO, "AllocDynarecMap(%p, %zu) failed, canceling block\n", (void*)dyn->start, layout->total);
+        return NULL;
+    }
+
+    dynablock_t* block = (dynablock_t*)(buffer + layout->dynablock);
+    memset(block, 0, sizeof(*block));
+    block->x64_addr = (void*)dyn->start;
+    block->x64_readaddr = dyn->start;
+    block->actual_block = buffer;
+    block->prefixsize = dyn->prefixsize;
+    block->table64 = buffer + layout->table64;
+    block->table64size = dyn->table64size;
+    block->relocs = dyn->need_reloc ? buffer + layout->relocs : NULL;
+    *(dynablock_t**)buffer = block;
+    return block;
+}
+
+static void* emit_block(dynarec_native_t* dyn, const block_layout_t* layout, uint8_t* buffer,
+                        int alternate, int is32bits, int inst_max)
+{
+    dyn->block = buffer + sizeof(void*);
+    dyn->native_start = (uintptr_t)dyn->block;
+    dyn->table64 = (uint64_t*)(buffer + layout->table64);
+    dyn->tablestart = (uintptr_t)dyn->table64;
+    dyn->jmp_next = (uintptr_t)(buffer + layout->jmpnext + sizeof(void*));
+    dyn->instsize = (instsize_t*)(buffer + layout->instsize);
+    dyn->relocs = dyn->need_reloc ? (uint32_t*)(buffer + layout->relocs) : NULL;
+    dyn->callrets = (callret_t*)(buffer + layout->callrets);
+    if(dyn->callret_size)
+        memcpy(dyn->callrets, dyn->workspace->callrets, dyn->callret_size * sizeof(callret_t));
+    dyn->callret_size = 0;
+    dyn->table64cap = dyn->table64size;
+    dyn->native_size = 0;
+    ResetTable64(dyn);
+    dyn->insts_size = 0;
+    dyn->reloc_size = 0;
+    native_pass3(dyn, dyn->start, alternate, is32bits, inst_max);
+    if(dyn->abort)
+        return NULL;
+
+    dyn->jmp_sz = dyn->jmp_cap = 0;
+    dyn->jmps = NULL;
+    dyn->table64 = NULL;
+    dyn->instsize = NULL;
+    dyn->predecessor = NULL;
+    size_t arch_size = layout->callrets - layout->arch;
+    return arch_size ? ARCH_FILL(dyn, buffer + layout->arch, arch_size) : NULL;
+}
+
+static void fill_block_metadata(dynarec_native_t* dyn, dynablock_t* block, const block_layout_t* layout,
+                                void* arch, uintptr_t end, int is32bits)
+{
+    uint8_t* buffer = block->actual_block;
+    uint8_t* next = buffer + layout->jmpnext;
+    block->instsize = (instsize_t*)(buffer + layout->instsize);
+    block->size = layout->total;
+    block->isize = dyn->size;
+    block->block = buffer + sizeof(void*);
+    block->jmpnext = next + sizeof(void*);
+#ifdef ARCH_CRC_INLINE
+    block->always_test = 0;
+    block->autocrc = dyn->always_test ? 1 : 0;
+#else
+    block->always_test = dyn->always_test;
+    block->autocrc = 0;
+#endif
+    block->dirty = block->always_test;
+    block->is32bits = is32bits;
+    block->relocsize = dyn->reloc_size * sizeof(uint32_t);
+    block->arch = arch;
+    block->arch_size = arch ? layout->callrets - layout->arch : 0;
+    block->callret_size = dyn->callret_size;
+    block->callrets = dyn->callrets;
+    block->native_size = layout->native_size;
+    *(dynablock_t**)next = block;
+    void** next_target = (void**)(next + JMPNEXT_SIZE - sizeof(void*));
+    *next_target = native_next;
+    CreateJmpNext(block->jmpnext, next_target);
+    ClearCache(block->jmpnext, JMPNEXT_SIZE - sizeof(void*));
+    block->x64_size = end - dyn->start;
+#ifdef GDBJIT
+    if(dyn->gdbjit_block) {
+        GdbJITBlockCleanup(dyn->gdbjit_block);
+        if(BOX64ENV(dynarec_gdbjit) != 3)
+            GdbJITBlockReady(dyn->gdbjit_block);
+        block->gdbjit_block = dyn->gdbjit_block;
+    }
+#endif
+    ClearCache(block->block, layout->native_size);
+}
+
+static dynablock_t* fill_block64(dynarec_workspace_t* workspace, uintptr_t addr, int is32bits, int inst_max, int is_new, int noalt)
+{
     const uint32_t req_prot = (box64_pagesize==4096)?(PROT_EXEC|PROT_READ):PROT_READ;
     uintptr_t old_addr = addr;
     #ifdef HAVE_ALTJUMP
@@ -921,36 +730,35 @@ dynablock_t* FillBlock64(uintptr_t addr, int is32bits, int inst_max, int is_new,
         dynarec_log(LOG_INFO, "Warning: some static area curruption appeared (current=%p, redundant=%p)\n", current_helper, redundant_helper);
     }
     // protect the 1st page
+    #ifdef BOX64EC
+    uint32_t unprotect_gen = getUnprotectGeneration();
+    #endif
     protectDB(addr, 1);
     if(box64_pagesize>4096)
         prot = getProtection_fast(addr);    // update protection as it might got a NEVERCLEAN tag because of the protectDB for large pagesize
     // init the helper
     dynarec_native_t helper = {0};
     dynarec_native_t* dyn = &helper;
-    if(!khnextset)
-        khnextset = kh_init(nextset);
-    kh_clear(nextset, khnextset);
-    if(!khjumpaddr)
-        khjumpaddr = kh_init(jumpaddr);
-    kh_clear(jumpaddr, khjumpaddr);
-#ifdef GDBJIT
-    helper.gdbjit_block = box_calloc(1, sizeof(gdbjit_block_t));
-#endif
+    if(!workspace->nextset)
+        workspace->nextset = kh_init(nextset);
+    if(!workspace->jumpaddr)
+        workspace->jumpaddr = kh_init(jumpaddr);
+    if(!workspace->nextset || !workspace->jumpaddr)
+        return NULL;
+    kh_clear(nextset, workspace->nextset);
+    kh_clear(jumpaddr, workspace->jumpaddr);
     redundant_helper = current_helper = &helper;
+    helper.workspace = workspace;
     helper.dynablock = NULL;
     helper.start = addr;
-    uintptr_t start = addr;
     helper.cap = MAX_INSTS;
-    helper.insts = static_insts;
-    helper.jmps = static_jmps;
+    helper.insts = workspace->insts;
+    helper.jmps = workspace->jmps;
     helper.jmp_cap = MAX_INSTS;
-    helper.next = static_next;
+    helper.next = workspace->next;
     helper.next_cap = MAX_INSTS;
     helper.table64 = NULL;
     helper.env = GetCurEnvByAddr(addr);
-    #ifdef HAVE_LEAFCALL
-    leaf_embedded_reset(&helper);
-    #endif
     if(prot&PROT_NEVERCLEAN) {
         helper.always_test = 1;
     }
@@ -960,30 +768,15 @@ dynablock_t* FillBlock64(uintptr_t addr, int is32bits, int inst_max, int is_new,
     if(helper.end == helper.start)  // that means there is no mmap with a file associated to the memory
         helper.end = (uintptr_t)~0LL;
     helper.need_reloc = IsAddrNeedReloc(addr);
-    size_t native_size = 0;
     size_t insts_rsize = 0;
-    size_t arch_size = 0;
-    size_t callret_size = 0;
-    size_t reloc_size = 0;
-    size_t sz = 0;
-    size_t dynablock_align = 0;
-    size_t oldnativesize = 0;
     size_t oldinstsize = 0;
     uintptr_t end = 0;
-    void* actual_p = NULL;
-    void* p = NULL;
-    void* next = NULL;
-    void* instsize = NULL;
-    void* tablestart = NULL;
-    void* arch = NULL;
-    void* callrets = NULL;
     dynablock_t* block = NULL;
     #define BUILD_INIT 0
     #define BUILD_PASS0 1
     #define BUILD_PASS1 2
     #define BUILD_PASS2 3
     #define BUILD_PASS3 4
-    #define BUILD_POST  50
     #define BUILD_DONE 100
     #define BUILD_ABORT_NULL    200
     #define BUILD_ABORT_EMPTY   201
@@ -995,6 +788,8 @@ dynablock_t* FillBlock64(uintptr_t addr, int is32bits, int inst_max, int is_new,
                 if(state==BUILD_PASS0 && helper.size>1) {
                     --helper.size;
                     end = helper.insts[helper.size].x64.addr;
+                    if(interblock_flags_needed(&helper, end, is32bits))
+                        helper.insts[helper.size - 1].x64.need_after |= X_PEND;
                     printf_log(LOG_INFO, "FillBlock at %p triggered a segfault, truncating at %d(%p)\n", (void*)addr, helper.size, (void*)end);
                     state = BUILD_PASS1;
                 } else {
@@ -1031,38 +826,18 @@ dynablock_t* FillBlock64(uintptr_t addr, int is32bits, int inst_max, int is_new,
                 state = BUILD_ABORT_EMPTY;
                 continue;
             }
-            #ifdef HAVE_LEAFCALL
-            if (BOX64DRENV(dynarec_callret) >= 3) {
-                for (int i = 0; i < helper.size; ++i) {
-                    instruction_x64_t* inst = &helper.insts[i].x64;
-                    if (inst->leaf_kind != LEAF_KIND_CALL)
-                        continue;
-                    uintptr_t target = inst->leaf_target;
-                    uintptr_t continuation = inst->addr + inst->size;
-                    uint8_t embedded_id = 0;
-                    if (!target || !inst->has_next || i + 1 >= helper.size || helper.insts[i + 1].x64.addr != continuation || !leaf_embedded_build(target, continuation, is32bits, &embedded_id))
-                        inst->leaf_call = 0;
-                    else
-                        inst->leaf_embedded = embedded_id;
-                }
-                for (int i = 0; i < helper.size; ++i)
-                    if (helper.insts[i].x64.leaf_call)
-                        helper.insts[i].x64.barrier = BARRIER_FLOAT;
-            } else {
-                for (int i = 0; i < helper.size; ++i) {
-                    helper.insts[i].x64.leaf_call = 0;
-                    helper.insts[i].x64.leaf_embedded = 0;
-                    helper.insts[i].x64.leaf_kind = LEAF_KIND_NONE;
-                    helper.insts[i].x64.leaf_rsp = 0;
-                    helper.insts[i].x64.leaf_target = 0;
-                }
-            }
-            #endif
             if(!is_inhotpage && !isprotectedDB(addr, 1)) {
                 dynarec_log(LOG_INFO, "Warning, write on current page on pass0, aborting dynablock creation (%p)\n", (void*)addr);
                 state = BUILD_ABORT_NULL;
                 continue;
             }
+            #ifndef WIN32
+            // check if the range of address contains a hardware breakpoint, and cancel if it's the case
+            if(isRangeHB_EXE(addr, helper.end)) {
+                state = BUILD_ABORT_NULL;
+                continue;
+            }
+            #endif
             state = BUILD_PASS1;
             //fallthru
         case BUILD_PASS1:
@@ -1081,9 +856,9 @@ dynablock_t* FillBlock64(uintptr_t addr, int is32bits, int inst_max, int is_new,
                 uintptr_t j = helper.insts[i].x64.jmp;
                 helper.insts[i].x64.jmp_insts = -1;
                 #ifndef ARCH_NOP
-                if(j<start || j>=end || j==helper.insts[i].x64.addr)
+                if(j<addr || j>=end || j==helper.insts[i].x64.addr)
                 #else
-                if(j<start || j>=end)
+                if(j<addr || j>=end)
                 #endif
                 {
                     int need_df = helper.insts[i].x64.has_callret || !j || j == helper.insts[i].x64.addr || interblock_flags_needed(dyn, j, is32bits);
@@ -1147,7 +922,7 @@ dynablock_t* FillBlock64(uintptr_t addr, int is32bits, int inst_max, int is_new,
             }
             // fill predecessors with the jump address
             sizePredecessors(&helper);
-            helper.predecessor = static_preds;
+            helper.predecessor = workspace->preds;
             fillPredecessors(&helper);
 
             PREUPDATE_SPECIFICS(&helper);
@@ -1155,7 +930,7 @@ dynablock_t* FillBlock64(uintptr_t addr, int is32bits, int inst_max, int is_new,
             int pos = helper.size-1;
             while (pos>=0)
                 pos = updateNeed(&helper, pos, 0);
-            #if defined(LA64)
+            #if defined(LA64) || defined(RV64)
             updateUpperLiveness(&helper);
             updateRspMerge(&helper, is32bits);
             #endif
@@ -1166,6 +941,8 @@ dynablock_t* FillBlock64(uintptr_t addr, int is32bits, int inst_max, int is_new,
                     while(ii<helper.size && !helper.insts[ii].pred_sz) {
                         fpu_reset_ninst(&helper, ii);
                         RAZ_SPECIFIC(&helper, ii);
+                        // skipped call has no return path that requires a cache reset
+                        helper.insts[ii].x64.has_callret = 0;
                         ++ii;
                     }
                     i = ii;
@@ -1216,7 +993,7 @@ dynablock_t* FillBlock64(uintptr_t addr, int is32bits, int inst_max, int is_new,
             ResetTable64(&helper);
             helper.reloc_size = 0;
             // pass 2, instruction size
-            helper.callrets = static_callrets;
+            helper.callrets = workspace->callrets;
             native_pass2(&helper, addr, altjump?1:0, is32bits, inst_max);
             if(helper.abort) {
                 if(dyn->need_dump || BOX64ENV(dynarec_log))dynarec_log(LOG_NONE, "Abort dynablock on pass2\n");
@@ -1225,145 +1002,61 @@ dynablock_t* FillBlock64(uintptr_t addr, int is32bits, int inst_max, int is_new,
             }
             state = BUILD_PASS3;
             //fallthrough
-        case BUILD_PASS3:
-            // keep size of instructions for signal handling
-            native_size = (helper.native_size+7)&~7;   // round the size...
-            // check if size is overlimit
-            if((inst_max==MAX_INSTS) && (native_size>MAXBLOCK_SIZE)) {
+        case BUILD_PASS3: {
+            size_t native_size = (helper.native_size + 7) & ~(size_t)7;
+            // shorten oversized blocks before reserving the output buffer.
+            if(inst_max == MAX_INSTS && native_size > MAXBLOCK_SIZE) {
                 int imax = 0;
                 size_t max_size = 0;
                 while((max_size<MAXBLOCK_SIZE) && (imax<helper.size)) {
                     max_size += helper.insts[imax].size;
                     ++imax;
                 }
-                if(!imax) return NULL; //that should never happens
+                if(!imax) {
+                    state = BUILD_ABORT_NULL;
+                    continue;
+                }
                 --imax;
-                if(dyn->need_dump || BOX64ENV(dynarec_log))dynarec_log(LOG_NONE, "Dynablock oversized, with %zu (max=%zd), recomputing cutting at %d from %d\n", native_size, MAXBLOCK_SIZE, imax, helper.size);
+                if(dyn->need_dump || BOX64ENV(dynarec_log)) dynarec_log(LOG_NONE, "Dynablock oversized, with %zu (max=%zd), recomputing cutting at %d from %d\n", native_size, (size_t)MAXBLOCK_SIZE, imax, helper.size);
                 CancelBlock64(0);
-                return FillBlock64(old_addr, is32bits, imax, is_new, noalt);
+                return fill_block64(workspace, old_addr, is32bits, imax, is_new, noalt);
             }
-            insts_rsize = (helper.insts_size+2)*sizeof(instsize_t);
-            insts_rsize = (insts_rsize+7)&~7;   // round the size...
-            arch_size = ARCH_SIZE(&helper);
-            callret_size = helper.callret_size*sizeof(callret_t);
-            reloc_size = helper.reloc_size*sizeof(uint32_t);
-            // ok, now allocate mapped memory, with executable flag on
-            sz = sizeof(void*) + native_size + helper.table64size*sizeof(uint64_t) + JMPNEXT_SIZE + insts_rsize + arch_size + callret_size;
-            dynablock_align = (sz&7)?(8 -(sz&7)):0;    // align dynablock
-            sz += dynablock_align + sizeof(dynablock_t) + reloc_size;
-            //           dynablock_t*     block (arm insts)            table64               jmpnext code       instsize     arch         callrets         dynablock           relocs
-            actual_p = (void*)AllocDynarecMap(old_addr, sz, is_new);
-            if(actual_p==NULL) {
-                dynarec_log(LOG_INFO, "AllocDynarecMap(%p, %zu) failed, canceling block\n", (void*)addr, sz);
+
+            block_layout_t layout = get_dynablock_layout(&helper, native_size);
+            block = alloc_block(&helper, &layout, old_addr, is_new);
+            if(!block) {
                 state = BUILD_ABORT_NULL;
                 continue;
             }
-            p = (void*)(((uintptr_t)actual_p) + sizeof(void*));
-            tablestart = p + native_size;
-            next = tablestart + helper.table64size*sizeof(uint64_t);
-            instsize = next + JMPNEXT_SIZE;
-            arch = instsize + insts_rsize;
-            callrets = arch + arch_size;
-            helper.block = p;
-            block = (dynablock_t*)(callrets+callret_size+dynablock_align);
-            memset(block, 0, sizeof(dynablock_t));
-            void* relocs = helper.need_reloc?(block+1):NULL;
-            // fill the block
-            block->x64_addr = (void*)addr;
-            block->x64_readaddr = addr;
-            block->isize = 0;
-            block->actual_block = actual_p;
-            helper.relocs = relocs;
-            block->relocs = relocs;
-            block->table64size = helper.table64size;
-            helper.native_start = (uintptr_t)p;
-            helper.tablestart = (uintptr_t)tablestart;
-            helper.jmp_next = (uintptr_t)next+sizeof(void*);
-            helper.instsize = (instsize_t*)instsize;
-            *(dynablock_t**)actual_p = block;
-            helper.table64cap = helper.table64size;
-            helper.table64 = (uint64_t*)helper.tablestart;
-            helper.callrets = (callret_t*)callrets;
-            block->prefixsize = helper.prefixsize;
-            block->table64 = helper.table64;
             helper.dynablock = block;
-            if(callret_size)
-                memcpy(helper.callrets, static_callrets, helper.callret_size*sizeof(callret_t));
-            helper.callret_size = 0;
-            // pass 3, emit (log emit native opcode)
+            uint8_t* buffer = block->actual_block;
+            void* entry = buffer + sizeof(void*);
+            insts_rsize = layout.arch - layout.instsize;
             if(dyn->need_dump && dyn->need_dump != 3) {
-                dynarec_log(LOG_NONE, "%s%04d|Emitting %zu bytes for %u %s bytes (native=%zu, table64=%zu, instsize=%zu, arch=%zu, callrets=%zu, entry=%p)", (dyn->need_dump>1)?"\e[01;36m":"", GetTID(), helper.native_size, helper.isize, is32bits?"x86":"x64", native_size, helper.table64size*sizeof(uint64_t), insts_rsize, arch_size, callret_size, helper.block);
+                dynarec_log(LOG_NONE, "%s%04d|Emitting %zu bytes for %u %s bytes (native=%zu, table64=%zu, instsize=%zu, arch=%zu, callrets=%zu, entry=%p)", (dyn->need_dump>1)?"\e[01;36m":"", GetTID(), helper.native_size, helper.isize, is32bits?"x86":"x64", layout.native_size, layout.jmpnext-layout.table64, insts_rsize, layout.callrets-layout.arch, helper.callret_size*sizeof(callret_t), entry);
                 PrintFunctionAddr(helper.start, " => ");
                 dynarec_log_prefix(0, LOG_NONE, "%s\n", (dyn->need_dump>1)?"\e[m":"");
             }
-            if (BOX64ENV(dynarec_gdbjit) && (!BOX64ENV(dynarec_gdbjit_end) || (addr >= BOX64ENV(dynarec_gdbjit_start) && addr < BOX64ENV(dynarec_gdbjit_end)))) {
-                GdbJITNewBlock(helper.gdbjit_block, (GDB_CORE_ADDR)block->actual_block, (GDB_CORE_ADDR)block->actual_block + native_size, helper.start);
+#ifdef GDBJIT
+            if (helper.gdbjit_block) {
+                GdbJITBlockFree((gdbjit_block_t*)helper.gdbjit_block);
+                helper.gdbjit_block = NULL;
             }
+            if (BOX64ENV(dynarec_gdbjit) && (!BOX64ENV(dynarec_gdbjit_end) || (addr >= BOX64ENV(dynarec_gdbjit_start) && addr < BOX64ENV(dynarec_gdbjit_end)))) {
+                helper.gdbjit_block = GdbJITNewBlock((GDB_CORE_ADDR)entry, (GDB_CORE_ADDR)entry + layout.native_size, helper.start);
+            }
+#endif
             int oldtable64size = helper.table64size;
-            oldnativesize = helper.native_size;
+            size_t oldnativesize = helper.native_size;
             oldinstsize = helper.insts_size;
-            int oldsize= helper.size;
-            helper.native_size = 0;
-            ResetTable64(&helper); // reset table64 (but not the cap)
-            helper.insts_size = 0;  // reset
-            helper.reloc_size = 0;
-            native_pass3(&helper, addr, altjump?1:0, is32bits, inst_max);
+            int oldsize = helper.size;
+            void* arch = emit_block(&helper, &layout, buffer, altjump?1:0, is32bits, inst_max);
             if(helper.abort) {
-                if(dyn->need_dump || BOX64ENV(dynarec_log))dynarec_log(LOG_NONE, "Abort dynablock on pass3\n");
+                if(dyn->need_dump || BOX64ENV(dynarec_log)) dynarec_log(LOG_NONE, "Abort dynablock on pass3\n");
                 state = BUILD_ABORT_NULL;
                 continue;
             }
-            state = BUILD_POST;
-            //fallthrough
-        case BUILD_POST:
-            // no need for jmps anymore
-            helper.jmp_sz = helper.jmp_cap = 0;
-            helper.jmps = NULL;
-            // keep size of instructions for signal handling
-            block->instsize = instsize;
-            helper.table64 = NULL;
-            helper.instsize = NULL;
-            helper.predecessor = NULL;
-            block->size = sz;
-            block->isize = helper.size;
-            block->block = p;
-            block->jmpnext = next+sizeof(void*);
-            #ifdef ARCH_CRC_INLINE
-            block->always_test = 0;
-            block->autocrc = helper.always_test?1:0;
-            #else
-            block->always_test = helper.always_test;
-            block->autocrc = 0;
-            #endif
-            block->dirty = block->always_test;
-            block->is32bits = is32bits;
-            block->relocsize = helper.reloc_size*sizeof(uint32_t);
-            if(arch_size) {
-                block->arch_size = arch_size;
-                block->arch = ARCH_FILL(&helper, arch, arch_size);
-                if(!block->arch) block->arch_size = 0;
-            } else {
-                block->arch = NULL;
-                block->arch_size = arch_size;
-            }
-            block->callret_size = helper.callret_size;
-            block->callrets = helper.callrets;
-            block->native_size = native_size;
-            *(dynablock_t**)next = block;
-            *(void**)(next+JMPNEXT_SIZE-sizeof(void*)) = native_next;
-            CreateJmpNext(block->jmpnext, next+JMPNEXT_SIZE-sizeof(void*));
-            ClearCache(block->jmpnext, JMPNEXT_SIZE-sizeof(void*));
-            //block->x64_addr = (void*)start;
-            block->x64_size = end-start;
-            // all done...
-            if (BOX64ENV(dynarec_gdbjit) && (!BOX64ENV(dynarec_gdbjit_end) || (addr >= BOX64ENV(dynarec_gdbjit_start) && addr < BOX64ENV(dynarec_gdbjit_end)))) {
-                if (BOX64ENV(dynarec_gdbjit) != 3) GdbJITBlockReady(helper.gdbjit_block);
-                GdbJITBlockCleanup(helper.gdbjit_block);
-                #ifdef GDBJIT
-                block->gdbjit_block = helper.gdbjit_block;
-                #endif
-            }
-            ClearCache(actual_p+sizeof(void*), native_size);   // need to clear the cache before execution...
+            fill_block_metadata(&helper, block, &layout, arch, end, is32bits);
             block->hash = X31_hash_code((void*)block->x64_readaddr, block->x64_size);
             // Check if something changed, to abort if it is
             if((helper.abort || (block->hash != hash))) {
@@ -1380,8 +1073,10 @@ dynablock_t* FillBlock64(uintptr_t addr, int is32bits, int inst_max, int is_new,
                     for(; dump<(uint8_t*)helper.insts[i+1].x64.addr; ++dump)
                         printf_log_prefix(0, LOG_NONE, " %02X", *dump);
                     printf_log_prefix(0, LOG_NONE, "\t%d -> %d", helper.insts[i].size2, helper.insts[i].size);
+                    #if !defined(RV64)
                     if(helper.insts[i].ymm0_pass2 || helper.insts[i].ymm0_pass3)
                         printf_log_prefix(0, LOG_NONE, "\t %04x -> %04x", helper.insts[i].ymm0_pass2, helper.insts[i].ymm0_pass3);
+                    #endif
                     printf_log_prefix(0, LOG_NONE, "\n");
                 }
                 printf_log(LOG_NONE, "Table64 \t%d -> %d\n", oldtable64size*8, helper.table64size*8);
@@ -1390,6 +1085,8 @@ dynablock_t* FillBlock64(uintptr_t addr, int is32bits, int inst_max, int is_new,
                 continue;
             }
             state = BUILD_DONE;
+            break;
+        }
     }
     fillblock_active = 0;   // disable the use of the LongJump if Segfault/Sigbus
     // ok, free the helper now
@@ -1399,7 +1096,12 @@ dynablock_t* FillBlock64(uintptr_t addr, int is32bits, int inst_max, int is_new,
     if(insts_rsize/sizeof(instsize_t)<helper.insts_size) {
         printf_log(LOG_NONE, "Warning, insts_size difference in block between pass2 (%zu) and pass3 (%zu), allocated: %zu\n", oldinstsize, helper.insts_size, insts_rsize/sizeof(instsize_t));
     }
+    #ifdef BOX64EC
+    // also when it was unprotected and protected again meanwhile
+    if(!is_inhotpage && (!isprotectedDB(addr, end-addr) || unprotect_gen != getUnprotectGeneration())) {
+    #else
     if(!is_inhotpage && !isprotectedDB(addr, end-addr)) {
+    #endif
         dynarec_log(LOG_INFO, "Warning, block unprotected while being processed %p:%ld, marking as need_test\n", block->x64_addr, block->x64_size);
         block->dirty = 1;
         //protectDB(addr, end-addr);
@@ -1426,4 +1128,9 @@ dynablock_t* FillBlock64(uintptr_t addr, int is32bits, int inst_max, int is_new,
     redundant_helper = current_helper = NULL;
     //block->done = 1;
     return block;
+}
+
+dynablock_t* FillBlock64(uintptr_t addr, int is32bits, int inst_max, int is_new, int noalt)
+{
+    return fill_block64(&runtime_workspace, addr, is32bits, inst_max, is_new, noalt);
 }

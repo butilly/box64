@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#define _GNU_SOURCE         /* See feature_test_macros(7) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,8 +44,8 @@ static const char* ldlinuxName = "ld-linux.so.3";
 #define LIBNAME ldlinux
 #define ALTNAME "ld-linux.so.2"
 
-// fake (ignored) _r_data structure
-EXPORT void* my32__r_debug[5];
+// the guest's struct r_debug (DATAM(_r_debug) 20bytes above); filled by AddMainElfToLinkmap32()
+EXPORT r_debug32_t my32__r_debug;
 
 #define PRE_INIT\
     if(1)                                                           \

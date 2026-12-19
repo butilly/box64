@@ -76,6 +76,7 @@ typedef struct xmm_scalar_s {
     xmm_scalar_kind_t kind;
     xmm_upper_policy_t upper_policy;
     int renamed;
+    int preserved_dead;
 } xmm_scalar_t;
 
 static inline void xmm_live_track(dynarec_la64_t* dyn, int ninst, int reg)
@@ -134,7 +135,7 @@ static inline void ymm_live_zero(dynarec_la64_t* dyn, int ninst, int reg)
 {
 #if STEP == 0
     ymm_live_write(dyn, ninst, reg);
-    dyn->insts[ninst].vector_liveness.ymm_zero |= (uint16_t)(1 << reg);
+    dyn->insts[ninst].vector_liveness.zero.ymm_upper |= (uint16_t)(1 << reg);
 #endif
 }
 
@@ -201,12 +202,21 @@ static inline int ymm_upper_dead(dynarec_la64_t* dyn, int ninst, int reg)
 #endif
 }
 
-static inline void xmm_scalar_track_write(dynarec_la64_t* dyn, int ninst, int reg, xmm_upper_policy_t upper_policy)
+static inline void xmm_scalar_track_write(dynarec_la64_t* dyn, int ninst, int reg, xmm_scalar_kind_t kind, xmm_upper_policy_t upper_policy)
 {
-    if (upper_policy == XMM_UPPER_CLEAR)
-        xmm_live_write(dyn, ninst, reg);
-    else
-        xmm_live_track(dyn, ninst, reg);
+#if STEP == 0
+    xmm_live_track(dyn, ninst, reg);
+    vector_liveness_t* liveness = &dyn->insts[ninst].vector_liveness;
+    uint16_t bit = 1u << reg;
+    if (kind == XMM_SCALAR_SD || upper_policy == XMM_UPPER_CLEAR)
+        liveness->def.xmm_lane1 |= bit;
+    if (upper_policy == XMM_UPPER_CLEAR) {
+        liveness->def.xmm_lanes23 |= bit;
+        liveness->zero.xmm_lanes23 |= bit;
+        if (kind == XMM_SCALAR_SS)
+            liveness->zero.xmm_lane1 |= bit;
+    }
+#endif
 }
 
 static inline void xmm_scalar_merge(dynarec_la64_t* dyn, int ninst, int reg)
@@ -214,6 +224,10 @@ static inline void xmm_scalar_merge(dynarec_la64_t* dyn, int ninst, int reg)
     int renamed = dyn->lsx.scalarcache[reg];
     if (renamed < 0) return;
     int full = dyn->lsx.ssecache[reg].reg;
+    if (dyn->lsx.upper_clear_pending & (1u << reg)) {
+        VXOR_V(full, full, full);
+        dyn->lsx.upper_clear_pending &= (uint16_t)~(1u << reg);
+    }
     if (dyn->lsx.lsxcache[renamed].t == LSX_CACHE_XMM_S)
         VEXTRINS_W(full, renamed, 0);
     else
@@ -230,11 +244,13 @@ static inline void xmm_scalar_discard(dynarec_la64_t* dyn, int reg)
     if (renamed < 0) return;
     fpu_free_reg(dyn, renamed);
     dyn->lsx.scalarcache[reg] = -1;
+    dyn->lsx.upper_clear_pending &= (uint16_t)~(1u << reg);
 }
 
 static inline int xmm_scalar_begin(dynarec_la64_t* dyn, int ninst, xmm_scalar_t* scalar, int host_dst, int guest_dst, int allow_direct, xmm_scalar_kind_t kind, xmm_upper_policy_t upper_policy)
 {
-    xmm_scalar_track_write(dyn, ninst, guest_dst, upper_policy);
+    int preserved_dead = xmm_preserved_lanes_dead(dyn, ninst, guest_dst, kind);
+    xmm_scalar_track_write(dyn, ninst, guest_dst, kind, upper_policy);
     int full_dst = dyn->lsx.ssecache[guest_dst].reg;
     int renamed = dyn->lsx.scalarcache[guest_dst];
     if (renamed >= 0 && dyn->lsx.lsxcache[renamed].t != (kind == XMM_SCALAR_SS ? LSX_CACHE_XMM_S : LSX_CACHE_XMM_D)) {
@@ -252,9 +268,10 @@ static inline int xmm_scalar_begin(dynarec_la64_t* dyn, int ninst, xmm_scalar_t*
     scalar->kind = kind;
     scalar->upper_policy = upper_policy;
     scalar->renamed = 0;
+    scalar->preserved_dead = preserved_dead;
     if (allow_direct && renamed >= 0) {
         if (upper_policy == XMM_UPPER_CLEAR)
-            VXOR_V(full_dst, full_dst, full_dst);
+            dyn->lsx.upper_clear_pending |= (uint16_t)(1u << guest_dst);
         scalar->result = renamed;
         scalar->renamed = 1;
         return scalar->result;
@@ -264,7 +281,7 @@ static inline int xmm_scalar_begin(dynarec_la64_t* dyn, int ninst, xmm_scalar_t*
         int result = fpu_get_reg_xmm_scalar(dyn, kind == XMM_SCALAR_SS ? LSX_CACHE_XMM_S : LSX_CACHE_XMM_D, guest_dst);
         if (result >= 0) {
             if (upper_policy == XMM_UPPER_CLEAR)
-                VXOR_V(full_dst, full_dst, full_dst);
+                dyn->lsx.upper_clear_pending |= (uint16_t)(1u << guest_dst);
             scalar->result = result;
             scalar->renamed = 1;
             return scalar->result;
@@ -277,13 +294,15 @@ static inline int xmm_scalar_begin(dynarec_la64_t* dyn, int ninst, xmm_scalar_t*
 
 static inline void xmm_scalar_end(dynarec_la64_t* dyn, int ninst, const xmm_scalar_t* scalar)
 {
+    if (scalar->renamed) {
+        xmm_scalar_merge(dyn, ninst, scalar->guest_dst);
+        return;
+    }
     dyn->lsx.ssecache[scalar->guest_dst].write = 1;
     dyn->lsx.lsxcache[scalar->host_dst].t = LSX_CACHE_XMMW;
-    if (scalar->renamed)
-        return;
     if (scalar->host_dst == scalar->result)
         return;
-    if (scalar->upper_policy == XMM_UPPER_CLEAR)
+    if (scalar->upper_policy == XMM_UPPER_CLEAR && !scalar->preserved_dead)
         VXOR_V(scalar->host_dst, scalar->host_dst, scalar->host_dst);
     if (scalar->kind == XMM_SCALAR_SS)
         VEXTRINS_W(scalar->host_dst, scalar->result, 0);
@@ -293,11 +312,13 @@ static inline void xmm_scalar_end(dynarec_la64_t* dyn, int ninst, const xmm_scal
 
 static inline void xmm_scalar_move(dynarec_la64_t* dyn, int ninst, int host_dst, int host_src, int guest_dst, xmm_scalar_kind_t kind, xmm_upper_policy_t upper_policy)
 {
-    xmm_scalar_track_write(dyn, ninst, guest_dst, upper_policy);
+    xmm_scalar_track_write(dyn, ninst, guest_dst, kind, upper_policy);
     if (dyn->lsx.scalarcache[guest_dst] != -1)
         xmm_scalar_merge(dyn, ninst, guest_dst);
-    if (xmm_preserved_lanes_dead(dyn, ninst, guest_dst, kind)) {
-        if (upper_policy == XMM_UPPER_PRESERVE || host_dst != host_src) {
+    if (upper_policy == XMM_UPPER_PRESERVE && host_dst == host_src)
+        return;
+    if (upper_policy == XMM_UPPER_CLEAR && xmm_preserved_lanes_dead(dyn, ninst, guest_dst, kind)) {
+        if (host_dst != host_src) {
             if (kind == XMM_SCALAR_SS)
                 FMOV_S(host_dst, host_src);
             else
@@ -435,8 +456,6 @@ static inline int comis_fuse_inverted(int condition)
 
 #define MARKREGd(r)                      \
     do {                                 \
-        if ((r) == xRSP)                 \
-            MARK_LEAF_RSP(LEAF_RSP_REF); \
         if (rex.w)                       \
             UP32_WRITE64(r);             \
         else                             \
@@ -445,8 +464,6 @@ static inline int comis_fuse_inverted(int condition)
 
 #define MARKREGdz(r)                     \
     do {                                 \
-        if ((r) == xRSP)                 \
-            MARK_LEAF_RSP(LEAF_RSP_REF); \
         if (!rex.is32bits)               \
             UP32_WRITE64(r);             \
         else                             \
@@ -455,15 +472,11 @@ static inline int comis_fuse_inverted(int condition)
 
 #define MARKREGs(r)                      \
     do {                                 \
-        if ((r) == xRSP)                 \
-            MARK_LEAF_RSP(LEAF_RSP_REF); \
         if (rex.w) UP32_READ(r);         \
     } while (0)
 
 #define MARKREGsz(r)                     \
     do {                                 \
-        if ((r) == xRSP)                 \
-            MARK_LEAF_RSP(LEAF_RSP_REF); \
         if (!rex.is32bits) UP32_READ(r); \
     } while (0)
 
@@ -1644,7 +1657,7 @@ static inline int comis_fuse_inverted(int condition)
             GRABFLAGS(((dyn->insts[ninst].x64.gen_flags & X_PEND) ? X_ALL : dyn->insts[ninst].x64.gen_flags) & (~(A))); \
         if (dyn->insts[ninst].x64.gen_flags) switch (B) {                                                               \
                 case SF_SET_DF: dyn->f = status_set; break;                                                             \
-                case SF_SET_NODF: SET_DFNONE(); break;                                                                  \
+                case SF_SET_NODF: break;                                                                                \
                 case SF_SUBSET:                                                                                         \
                 case SF_SUBSET_PENDING:                                                                                 \
                 case SF_SET:                                                                                            \
@@ -1653,7 +1666,7 @@ static inline int comis_fuse_inverted(int condition)
                     SET_DFNONE();                                                                                       \
                     break;                                                                                              \
             }                                                                                                           \
-        else                                                                                                            \
+        else if ((B) != SF_SET_NODF)                                                                                    \
             SET_DFNONE();                                                                                               \
         dyn->insts[ninst].nat_flags_nofusion = (FUSION);                                                                \
     } while (0)
@@ -1666,26 +1679,6 @@ static inline int comis_fuse_inverted(int condition)
 #endif
 #ifndef SET_HASCALLRET
 #define SET_HASCALLRET()
-#endif
-#ifndef MARK_LEAF_CALL
-#define MARK_LEAF_CALL() \
-    do {                 \
-    } while (0)
-#endif
-#ifndef MARK_LEAF_CALL_TARGET
-#define MARK_LEAF_CALL_TARGET(T) \
-    do {                         \
-    } while (0)
-#endif
-#ifndef MARK_LEAF_RET
-#define MARK_LEAF_RET() \
-    do {                \
-    } while (0)
-#endif
-#ifndef MARK_LEAF_RSP
-#define MARK_LEAF_RSP(F) \
-    do {                 \
-    } while (0)
 #endif
 #ifndef CALLRET_RET
 #define CALLRET_RET(A)   do {if(BOX64DRENV(dynarec_callret)>1) {NOP();}} while(0)
@@ -1797,9 +1790,6 @@ static inline int comis_fuse_inverted(int condition)
 
 #define native_pass STEPNAME(native_pass)
 #define updateflags_pass STEPNAME(updateflags_pass)
-
-#define emit_inline_leaf STEPNAME(emit_inline_leaf)
-void emit_inline_leaf(dynarec_la64_t* dyn, int ninst);
 
 #define dynarec64_00          STEPNAME(dynarec64_00)
 #define dynarec64_00_0        STEPNAME(dynarec64_00_0)
@@ -2026,7 +2016,7 @@ void jump_to_next(dynarec_la64_t* dyn, uintptr_t ip, int reg, int ninst, int is3
 void ret_to_next(dynarec_la64_t* dyn, uintptr_t ip, int ninst, rex_t rex);
 void iret_to_next(dynarec_la64_t* dyn, uintptr_t ip, int ninst, int is32bits, int is64bits);
 void call_c(dynarec_la64_t* dyn, int ninst, la64_consts_t fnc, int reg, int ret, int saveflags, int save_reg, int arg1, int arg2, int arg3, int arg4, int arg5, int arg6);
-void call_n(dynarec_la64_t* dyn, int ninst, void* fnc, int w, int nofpu);
+void call_n(dynarec_la64_t* dyn, int ninst, void* fnc, int w, int nofpu, uintptr_t retaddr);
 void grab_segdata(dynarec_la64_t* dyn, uintptr_t addr, int ninst, int reg, int segment);
 void emit_adc16(dynarec_la64_t* dyn, int ninst, int s1, int s2, int s3, int s4, int s5);
 void emit_adc32(dynarec_la64_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3, int s4, int s5, int s6);

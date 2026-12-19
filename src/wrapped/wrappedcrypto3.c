@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -628,6 +627,82 @@ static void* find_ECDH_KDF_Fct(void* fct)
     return NULL;
 }
 
+// mem_malloc
+#define GO(A)   \
+static uintptr_t my3_mem_malloc_fct_##A = 0;                                \
+static void* my3_mem_malloc_##A(size_t a, void* b, int c)                   \
+{                                                                           \
+    return (void*)RunFunctionFmt(my3_mem_malloc_fct_##A, "Lpi", a, b, c);   \
+}
+SUPER()
+#undef GO
+static void* find_mem_malloc_Fct(void* fct)
+{
+    if(!fct) return NULL;
+    void* p;
+    if((p = GetNativeFnc((uintptr_t)fct))) return p;
+    #define GO(A) if(my3_mem_malloc_fct_##A == (uintptr_t)fct) return my3_mem_malloc_##A;
+    SUPER()
+    #undef GO
+    #define GO(A) if(my3_mem_malloc_fct_##A == 0) {my3_mem_malloc_fct_##A = (uintptr_t)fct; return my3_mem_malloc_##A; }
+    SUPER()
+    #undef GO
+    printf_log(LOG_NONE, "Warning, no more slot for libcrypto mem_malloc callback\n");
+    return NULL;
+}
+// mem_realloc
+#define GO(A)   \
+static uintptr_t my3_mem_realloc_fct_##A = 0;                                   \
+static void* my3_mem_realloc_##A(void* a, size_t b, void* c, int d)             \
+{                                                                               \
+    return (void*)RunFunctionFmt(my3_mem_realloc_fct_##A, "pLpi", a, b, c, d);  \
+}
+SUPER()
+#undef GO
+static void* find_mem_realloc_Fct(void* fct)
+{
+    if(!fct) return NULL;
+    void* p;
+    if((p = GetNativeFnc((uintptr_t)fct))) return p;
+    #define GO(A) if(my3_mem_realloc_fct_##A == (uintptr_t)fct) return my3_mem_realloc_##A;
+    SUPER()
+    #undef GO
+    #define GO(A) if(my3_mem_realloc_fct_##A == 0) {my3_mem_realloc_fct_##A = (uintptr_t)fct; return my3_mem_realloc_##A; }
+    SUPER()
+    #undef GO
+    printf_log(LOG_NONE, "Warning, no more slot for libcrypto mem_realloc callback\n");
+    return NULL;
+}
+// mem_free
+#define GO(A)   \
+static uintptr_t my3_mem_free_fct_##A = 0;                              \
+static void my3_mem_free_##A(void* a, void* b, int c)                   \
+{                                                                       \
+    RunFunctionFmt(my3_mem_free_fct_##A, "ppi", a, b, c);               \
+}
+SUPER()
+#undef GO
+static void* find_mem_free_Fct(void* fct)
+{
+    if(!fct) return NULL;
+    void* p;
+    if((p = GetNativeFnc((uintptr_t)fct))) return p;
+    #define GO(A) if(my3_mem_free_fct_##A == (uintptr_t)fct) return my3_mem_free_##A;
+    SUPER()
+    #undef GO
+    #define GO(A) if(my3_mem_free_fct_##A == 0) {my3_mem_free_fct_##A = (uintptr_t)fct; return my3_mem_free_##A; }
+    SUPER()
+    #undef GO
+    printf_log(LOG_NONE, "Warning, no more slot for libcrypto mem_free callback\n");
+    return NULL;
+}
+
+EXPORT int my3_CRYPTO_set_mem_functions(x64emu_t* emu, void* m, void* r, void* f)
+{
+    (void)emu;
+    return my->CRYPTO_set_mem_functions(find_mem_malloc_Fct(m), find_mem_realloc_Fct(r), find_mem_free_Fct(f));
+}
+
 EXPORT int my3_CRYPTO_get_ex_new_index(x64emu_t* emu, int idx, long argl, void* argp, void* new_func, 
     void* dup_func, void* free_func) {
     (void)emu;
@@ -830,35 +905,48 @@ EXPORT int my3_BIO_meth_set_gets(x64emu_t* emu, void* biom, void* cb)
     return my->BIO_meth_set_gets(biom, find_BIO_meth_set_gets_Fct(cb));
 }
 
-EXPORT void my3_OSSL_PARAM_construct_end(x64emu_t* emu, void* ret)
+// OSSL_PARAM is returned by value: the native call must use the real prototype (aarch64 passes the result pointer in x8)
+typedef struct my_OSSL_PARAM_s {
+    const char*     key;
+    unsigned int    data_type;
+    void*           data;
+    size_t          data_size;
+    size_t          return_size;
+} my_OSSL_PARAM_t;
+typedef my_OSSL_PARAM_t (*OSSL_PARAM_v_t)(void);
+typedef my_OSSL_PARAM_t (*OSSL_PARAM_pp_t)(void*, void*);
+typedef my_OSSL_PARAM_t (*OSSL_PARAM_ppL_t)(void*, void*, size_t);
+
+EXPORT void* my3_OSSL_PARAM_construct_end(x64emu_t* emu, void* ret)
 {
     (void)emu;
-    my->OSSL_PARAM_construct_end(ret);
+    *(my_OSSL_PARAM_t*)ret = ((OSSL_PARAM_v_t)my->OSSL_PARAM_construct_end)();
+    return ret;
 }
 
-EXPORT void my3_OSSL_PARAM_construct_int(x64emu_t* emu, void* ret, void* key, void* buf)
-{
-    (void)emu;
-    my->OSSL_PARAM_construct_int(ret, key, buf);
+#define GO(A)                                                                               \
+EXPORT void* my3_OSSL_PARAM_construct_##A(x64emu_t* emu, void* ret, void* key, void* buf)  \
+{                                                                                           \
+    (void)emu;                                                                              \
+    *(my_OSSL_PARAM_t*)ret = ((OSSL_PARAM_pp_t)my->OSSL_PARAM_construct_##A)(key, buf);    \
+    return ret;                                                                             \
 }
+GO(int)
+GO(uint)
+GO(uint64)
+GO(size_t)
+#undef GO
 
-EXPORT void my3_OSSL_PARAM_construct_uint(x64emu_t* emu, void* ret, void* key, void* buf)
-{
-    (void)emu;
-    my->OSSL_PARAM_construct_uint(ret, key, buf);
+#define GO(A)                                                                                               \
+EXPORT void* my3_OSSL_PARAM_construct_##A(x64emu_t* emu, void* ret, void* key, void* buf, size_t bsize)    \
+{                                                                                                           \
+    (void)emu;                                                                                              \
+    *(my_OSSL_PARAM_t*)ret = ((OSSL_PARAM_ppL_t)my->OSSL_PARAM_construct_##A)(key, buf, bsize);            \
+    return ret;                                                                                             \
 }
-
-EXPORT void my3_OSSL_PARAM_construct_octet_string(x64emu_t* emu, void* ret, void* key, void* buf, size_t bsize)
-{
-    (void)emu;
-    my->OSSL_PARAM_construct_octet_string(ret, key, buf, bsize);
-}
-
-EXPORT void my3_OSSL_PARAM_construct_utf8_string(x64emu_t* emu, void* ret, void* key, void* buf, size_t bsize)
-{
-    (void)emu;
-    my->OSSL_PARAM_construct_utf8_string(ret, key, buf, bsize);
-}
+GO(octet_string)
+GO(utf8_string)
+#undef GO
 
 #define GO(A)   \
 static uintptr_t my3_OSSL_STORE_post_process_info_fct_##A = 0;                  \
