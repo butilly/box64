@@ -110,6 +110,40 @@ int isRetX87Wrapper(wrapper_t fun)
 cpu_ext_t cpuext = {0};
 
 static box64context_t box64_context;
+static LONG poker_trace;
+
+NTSYSAPI NTSTATUS WINAPI NtReadVirtualMemory(HANDLE, const void*, void*, SIZE_T, SIZE_T*);
+
+void PokerTraceTransfer(x64emu_t* emu, uintptr_t target, uintptr_t lr)
+{
+    if (InterlockedCompareExchange(&poker_trace, 0, 1) != 1)
+        return;
+
+    /* arm64_next saves the guest stack pointer and passes its link register.
+     * A tail branch may leave an older link, so record image candidates too. */
+    dynablock_t* db = lr >= 4 ? FindDynablockFromNativeAddress((void*)(lr - 4)) : NULL;
+    uintptr_t source = db ? getX64Address(db, lr - 4) : 0;
+    printf_log(LOG_NONE, "PokerTrace target=%08x link_guest=%08x esp=%08x\n",
+               (unsigned)target, (unsigned)source, (unsigned)R_ESP);
+    DWORD slots[32];
+    SIZE_T count = 0;
+    NTSTATUS status = NtReadVirtualMemory(NtCurrentProcess(), ULongToPtr(R_ESP), slots, sizeof(slots), &count);
+    if (!NT_SUCCESS(status)) {
+        printf_log(LOG_NONE, "PokerTrace stack read status=%08x\n", (unsigned)status);
+        return;
+    }
+    unsigned found = 0;
+    for (unsigned i = 0; i < count / sizeof(DWORD) && found < 6; ++i) {
+        MEMORY_BASIC_INFORMATION info;
+        if (slots[i] < 0x10000 || NtQueryVirtualMemory(NtCurrentProcess(), ULongToPtr(slots[i]),
+                MemoryBasicInformation, &info, sizeof(info), NULL) || info.Type != MEM_IMAGE ||
+            !(info.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
+            continue;
+        unsigned base = (unsigned)(uintptr_t)info.AllocationBase;
+        printf_log(LOG_NONE, "PokerTrace esp+%02x image=%08x rva=%08x\n", i * 4, base, (unsigned)slots[i] - base);
+        ++found;
+    }
+}
 box64context_t* my_context = &box64_context;
 
 
@@ -271,6 +305,10 @@ NTSTATUS WINAPI BTCpuProcessInit(void)
         char* shortname = strrchr(filename, '\\');
         if (shortname) {
             shortname++;
+            if (!_stricmp(shortname, "CelebrityPoker.exe")) {
+                poker_trace = 1;
+                printf_log(LOG_NONE, "PokerTrace armed\n");
+            }
             ApplyEnvFileEntry(shortname);
         }
     }
@@ -322,6 +360,8 @@ NTSTATUS WINAPI BTCpuResetToConsistentState(EXCEPTION_POINTERS* ptrs)
     CONTEXT* ctx = ptrs->ContextRecord;
 
     if (rec->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
+        if (emu && rec->NumberParameters >= 2 && rec->ExceptionInformation[1] == 1 && rec->ExceptionInformation[0] != 1)
+            PokerTraceTransfer(emu, R_RIP, 0);
         dynablock_t* db = NULL;
         void* addr = NULL;
         uint32_t prot;
