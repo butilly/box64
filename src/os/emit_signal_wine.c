@@ -66,6 +66,10 @@ void EmitSignal(x64emu_t* emu, int sig, void* addr, int code)
 #else
     EXCEPTION_RECORD rec;
 
+    if (sig == X64_SIGSEGV) {
+        extern void PokerTraceTransfer(x64emu_t*, uintptr_t, uintptr_t);
+        PokerTraceTransfer(emu, R_RIP, 0);
+    }
     switch (sig) {
         case X64_SIGILL:
             printf_log(LOG_DEBUG, "SIGILL at %p with code %d\n", addr, code);

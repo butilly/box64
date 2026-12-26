@@ -32,6 +32,12 @@ extern int running32bits;
 #ifdef DYNAREC
 void* LinkNext(x64emu_t* emu, uintptr_t addr, void* x2, uintptr_t* x3)
 {
+#if defined(_WIN32) && !defined(BOX64EC)
+    if (addr < 0x10000) {
+        extern void PokerTraceTransfer(x64emu_t*, uintptr_t, uintptr_t);
+        PokerTraceTransfer(emu, addr, (uintptr_t)x2);
+    }
+#endif
     int is32bits = (R_CS == 0x23);
     if(!running32bits && is32bits) running32bits=1;
     #ifndef HAVE_ALTJUMP

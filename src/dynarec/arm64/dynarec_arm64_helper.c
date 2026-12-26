@@ -370,6 +370,22 @@ static int indirect_lookup(dynarec_arm_t* dyn, int ninst, int is32bits, int s1, 
         UBFXx(s1, xRIP, JMPTABL_START2, JMPTABL_SHIFT2);
         LDRx_REG_LSL3(s2, s2, s1);
     } else {
+#if defined(_WIN32) && !defined(BOX64EC) && STEP > 1
+        // Shared by indirect CALL/JMP and RET. BR does not set LR. Capture
+        // the guest PC before lookup, using its dead scratch and no flags.
+        extern int poker_trace_enabled;
+        _Static_assert(offsetof(x64emu_t, poker_target) < 16384, "STRw offset");
+        if (poker_trace_enabled) {
+            uintptr_t from = dyn->insts[ninst].x64.addr;
+            MAYUSE(from);
+            LSRx_IMM(s1, xRIP, 16);
+            CBNZw(s1, 5 * 4);
+            MOVZw(s1, from);
+            MOVKw_LSL(s1, from >> 16, 16);
+            STRw_U12(s1, xEmu, offsetof(x64emu_t, poker_from));
+            STRw_U12(xRIP, xEmu, offsetof(x64emu_t, poker_target));
+        }
+#endif
         // check higher 32bits disabled
         // LSRx_IMM(s1, xRIP, 32);
         // intptr_t j64 = (intptr_t)dyn->jmp_next - (intptr_t)dyn->block;
