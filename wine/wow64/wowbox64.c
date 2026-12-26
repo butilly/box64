@@ -111,8 +111,25 @@ cpu_ext_t cpuext = {0};
 
 static box64context_t box64_context;
 static LONG poker_trace;
+int poker_trace_enabled;
 
 NTSYSAPI NTSTATUS WINAPI NtReadVirtualMemory(HANDLE, const void*, void*, SIZE_T, SIZE_T*);
+
+static void poker_site(const char* kind, DWORD pc)
+{
+    MEMORY_BASIC_INFORMATION info;
+    if (pc < 0x10000 || NtQueryVirtualMemory(NtCurrentProcess(), ULongToPtr(pc),
+            MemoryBasicInformation, &info, sizeof(info), NULL) || info.State != MEM_COMMIT ||
+        (info.Protect & PAGE_GUARD) ||
+        !(info.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
+        return;
+    unsigned base = (unsigned)(uintptr_t)info.AllocationBase;
+    BYTE op[2];
+    SIZE_T count = 0;
+    if (NT_SUCCESS(NtReadVirtualMemory(NtCurrentProcess(), ULongToPtr(pc), op, sizeof(op), &count)) && count == sizeof(op))
+        printf_log(LOG_NONE, "PokerTrace %s pc=%08x base=%08x rva=%08x op=%02x %02x\n",
+                   kind, (unsigned)pc, base, (unsigned)pc - base, (unsigned)op[0], (unsigned)op[1]);
+}
 
 void PokerTraceTransfer(x64emu_t* emu, uintptr_t target, uintptr_t lr)
 {
@@ -125,6 +142,10 @@ void PokerTraceTransfer(x64emu_t* emu, uintptr_t target, uintptr_t lr)
     uintptr_t source = db ? getX64Address(db, lr - 4) : 0;
     printf_log(LOG_NONE, "PokerTrace target=%08x link_guest=%08x esp=%08x\n",
                (unsigned)target, (unsigned)source, (unsigned)R_ESP);
+    if (target == emu->poker_target && emu->poker_from)
+        poker_site("indirect", emu->poker_from);
+    else
+        poker_site("interpreter_candidate", (DWORD)emu->old_ip);
     DWORD slots[32];
     SIZE_T count = 0;
     NTSTATUS status = NtReadVirtualMemory(NtCurrentProcess(), ULongToPtr(R_ESP), slots, sizeof(slots), &count);
@@ -141,6 +162,27 @@ void PokerTraceTransfer(x64emu_t* emu, uintptr_t target, uintptr_t lr)
             continue;
         unsigned base = (unsigned)(uintptr_t)info.AllocationBase;
         printf_log(LOG_NONE, "PokerTrace esp+%02x image=%08x rva=%08x\n", i * 4, base, (unsigned)slots[i] - base);
+        // A stack word alone cannot establish a caller. Check common
+        // unprefixed x86 call encodings ending exactly at that address.
+        BYTE b[6];
+        SIZE_T n = 0;
+        if ((uintptr_t)slots[i] >= (uintptr_t)info.BaseAddress + sizeof(b) &&
+            NT_SUCCESS(NtReadVirtualMemory(NtCurrentProcess(), ULongToPtr(slots[i] - 6), b, sizeof(b), &n)) && n == sizeof(b)) {
+            if (b[1] == 0xe8) {
+                DWORD rel;
+                memcpy(&rel, b + 2, sizeof(rel));
+                printf_log(LOG_NONE, "PokerTrace candidate call=%08x dest=%08x\n",
+                           (unsigned)slots[i] - 5, (unsigned)(slots[i] + rel));
+            }
+            for (unsigned j = 0; j <= 4; ++j) {
+                unsigned mod = b[j+1] >> 6, rm = b[j+1] & 7;
+                if (b[j] != 0xff || (b[j+1] & 0x38) != 0x10 || (mod != 3 && rm == 4))
+                    continue;
+                unsigned len = (mod == 2 || (!mod && rm == 5)) ? 6 : mod == 1 ? 3 : 2;
+                if (j + len == 6)
+                    poker_site("call_candidate", slots[i] - len);
+            }
+        }
         ++found;
     }
 }
@@ -306,8 +348,9 @@ NTSTATUS WINAPI BTCpuProcessInit(void)
         if (shortname) {
             shortname++;
             if (!_stricmp(shortname, "CelebrityPoker.exe")) {
+                poker_trace_enabled = 1;
                 poker_trace = 1;
-                printf_log(LOG_NONE, "PokerTrace armed\n");
+                printf_log(LOG_NONE, "PokerTrace source tracing armed\n");
             }
             ApplyEnvFileEntry(shortname);
         }

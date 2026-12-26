@@ -167,6 +167,10 @@ typedef struct x64emu_s {
     void*       res_state_32;  //32bits version of res_state
     void*       res_state_64;
     #endif
+    #if defined(_WIN32) && !defined(BOX64EC)
+    // Keep the assembler-visible offsets above unchanged.
+    uint32_t poker_from, poker_target;
+    #endif
 } x64emu_t;
 
 #define EMUTYPE_NONE    0
