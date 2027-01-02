@@ -2,7 +2,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#define _GNU_SOURCE         /* See feature_test_macros(7) */
 #include <dlfcn.h>
 
 #include "wrappedlibs.h"
@@ -518,14 +517,6 @@ EXPORT int my_##A(x64emu_t* emu, void* device, void* p, my_VkAllocationCallbacks
     if(!fnc) fnc=my->A;                                                                                                 \
     return fnc(device, p, find_VkAllocationCallbacks(&my_alloc, pAllocator));                                           \
 }
-#define DESTROY64(A)   \
-EXPORT void my_##A(x64emu_t* emu, void* device, uint64_t p, my_VkAllocationCallbacks_t* pAllocator)                     \
-{                                                                                                                       \
-    my_VkAllocationCallbacks_t my_alloc;                                                                                \
-    vFpUp_t fnc = getBridgeFnc2((void*)R_RIP);                                                                          \
-    if(!fnc) fnc=my->A;                                                                                                 \
-    fnc(device, p, find_VkAllocationCallbacks(&my_alloc, pAllocator));                                                  \
-}
 
 CREATE(vkAllocateMemory)
 CREATE(vkCreateBuffer)
@@ -679,9 +670,9 @@ EXPORT int my_vkCreateShadersEXT(x64emu_t* emu, void* device, uint32_t count, vo
     return ret;
 }
 
-EXPORT int my_vkCreateExecutionGraphPipelinesAMDX(x64emu_t* emu, void* device, uint64_t pipelineCache, uint32_t count, void** pCreateInfos, my_VkAllocationCallbacks_t* pAllocator, void* pPipeLines)
+EXPORT int my_vkCreateExecutionGraphPipelinesAMDX(x64emu_t* emu, void* device, void* pipelineCache, uint32_t count, void** pCreateInfos, my_VkAllocationCallbacks_t* pAllocator, void* pPipeLines)
 {
-    iFpUuppp_t fnc = getBridgeFnc2((void*)R_RIP);
+    iFppuppp_t fnc = getBridgeFnc2((void*)R_RIP);
     if(!fnc) fnc=my->vkCreateExecutionGraphPipelinesAMDX;
     my_VkAllocationCallbacks_t my_alloc;
     int ret = fnc(device, pipelineCache, count, pCreateInfos, find_VkAllocationCallbacks(&my_alloc, pAllocator), pPipeLines);
@@ -813,8 +804,8 @@ DESTROY(vkDestroyMicromapEXT)
 
 CREATE(vkCreateCudaFunctionNV)
 CREATE(vkCreateCudaModuleNV)
-DESTROY64(vkDestroyCudaFunctionNV)
-DESTROY64(vkDestroyCudaModuleNV)
+DESTROY(vkDestroyCudaFunctionNV)
+DESTROY(vkDestroyCudaModuleNV)
 
 EXPORT int my_vkCreateDebugReportCallbackEXT(x64emu_t* emu, void* instance,
                                              my_VkDebugReportCallbackCreateInfoEXT_t* create,
@@ -889,3 +880,25 @@ DESTROY(vkDestroyShaderInstrumentationARM)
 
 CREATE(vkCreateExternalComputeQueueNV)
 DESTROY(vkDestroyExternalComputeQueueNV)
+
+typedef struct my_VkNegotiateLayerInterface_s {
+    int sType;
+    void *pNext;
+    uint32_t loaderLayerInterfaceVersion;
+    void* pfnGetInstanceProcAddr;   //PFN_vkGetInstanceProcAddr
+    void* pfnGetDeviceProcAddr; //PFN_vkGetDeviceProcAddr
+    void* pfnGetPhysicalDeviceProcAddr; //PFN_GetPhysicalDeviceProcAddr
+} my_VkNegotiateLayerInterface_t;
+
+EXPORT int my_vkNegotiateLoaderLayerInterfaceVersion(x64emu_t* emu, my_VkNegotiateLayerInterface_t *p)
+{
+    int ret = my->vkNegotiateLoaderLayerInterfaceVersion(p);
+    // the layer fill the structure pointers
+    if(!ret) {
+        // wrap the functions pointers
+        if(p->pfnGetDeviceProcAddr) p->pfnGetDeviceProcAddr = (void*)AddCheckBridge2(my_lib->w.bridge, pFEpp, my_vkGetDeviceProcAddr, p->pfnGetDeviceProcAddr, 0, "vkGetDeviceProcAddr");
+        if(p->pfnGetInstanceProcAddr) p->pfnGetInstanceProcAddr = (void*)AddCheckBridge2(my_lib->w.bridge, pFEpp, my_vkGetInstanceProcAddr, p->pfnGetInstanceProcAddr, 0, "vkGetInstanceProcAddr");
+        if(p->pfnGetPhysicalDeviceProcAddr) p->pfnGetPhysicalDeviceProcAddr = (void*)AddCheckBridge2(my_lib->w.bridge, pFEpp, my_vkGetInstanceProcAddr, p->pfnGetPhysicalDeviceProcAddr, 0, "vkGetPhysicalDeviceProcAddr");
+    }
+    return ret;
+}

@@ -7,12 +7,13 @@
 #include "os.h"
 #include "hostext.h"
 #include "sysinfo.h"
+#include "ranges.h"
 
 typedef struct box64context_s box64context_t;
 extern box64env_t box64env;
 extern box64env_t* cur_box64env;
 
-#define X86_PAGE_SIZE 4096UL
+#define X86_PAGE_SIZE 4096ULL
 
 #define ALIGN(p) (((p)+box64_pagesize-1)&~(box64_pagesize-1))
 #define ALIGN_DOWN(p) ((p)&~(box64_pagesize-1))
@@ -22,27 +23,24 @@ extern int box64_rdtsc;
 extern uint8_t box64_rdtsc_shift;
 extern int box64_is32bits;
 extern int box64_isAddressSpace32;
+#ifndef ARM64
+extern int box64_ymm_split;
+#endif
 extern int box64_nolibs;
 extern int box64_hasinterp;
 #if defined(DYNAREC) || defined(BOX64EC)
 extern cpu_ext_t cpuext;
 #endif
 #ifdef HAVE_TRACE
-extern uintptr_t trace_start, trace_end;
-extern uintptr_t* trace_addrs;
-extern int trace_addrs_count;
+#include "rbtree.h"
+extern rbtree_t* trace_tree;
+extern int trace_all;
 extern char* trace_func;
 
 static inline int IsTraceAddr(uintptr_t addr) {
-    if (trace_end == 0)
+    if (trace_all)
         return 1;
-    if (trace_addrs_count > 0) {
-        for (int i = 0; i < trace_addrs_count; i++)
-            if (addr == trace_addrs[i])
-                return 1;
-        return 0;
-    }
-    return (addr >= trace_start) && (addr < trace_end);
+    return (trace_tree && rb_get(trace_tree, addr))?1:0;
 }
 #endif
 extern int box64_mapclean;
@@ -109,7 +107,7 @@ extern sysinfo_t box64_sysinfo;
 
 #ifndef _WIN32 // TODO: better wow64 support?
 #ifndef STATICBUILD
-void init_malloc_hook(void);
+void init_guestalloc(void);
 #endif
 #if defined(ANDROID) || defined(STATICBUILD)
 #define box_malloc      malloc

@@ -7,6 +7,7 @@
 #include "box64ec_private.h"
 #include "env.h"
 #include "emu/x64emu_private.h"
+#include "hbreak.h"
 #include "emu/x87emu_private.h"
 
 NTSYSAPI PVOID WINAPI RtlLocateExtendedFeature(PVOID context_ex, ULONG feature,
@@ -30,6 +31,8 @@ _Static_assert(offsetof(ARM64EC_NT_CONTEXT, X20) == 0xe0, "CTX_X20/R13");
 _Static_assert(offsetof(ARM64EC_NT_CONTEXT, X21) == 0xe8, "CTX_X21/R14");
 _Static_assert(offsetof(ARM64EC_NT_CONTEXT, X22) == 0xf0, "CTX_X22/R15");
 _Static_assert(offsetof(ARM64EC_NT_CONTEXT, Pc) == 0xf8, "CTX_PC");
+_Static_assert(offsetof(ARM64EC_NT_CONTEXT, AMD64_ControlWord) == 0x100 &&
+               offsetof(ARM64EC_NT_CONTEXT, AMD64_StatusWord) == 0x102, "CTX_CONTROLWORD/STATUSWORD");
 _Static_assert(offsetof(ARM64EC_NT_CONTEXT, V) == 0x1a0, "CTX_V/XMM");
 _Static_assert(sizeof(((x64emu_t*)0)->ymm) ==
                    16 * sizeof(ARM64_NT_NEON128),
@@ -123,10 +126,36 @@ static void x87_emu_to_context(x64emu_t* emu,
     memcpy(&context->Lr, slots, sizeof(slots));
 }
 
+static void debug_from_context(x64emu_t* emu, const ARM64EC_NT_CONTEXT* context)
+{
+    const uint64_t dr[8] = {
+        context->AMD64_Dr0, context->AMD64_Dr1, context->AMD64_Dr2, context->AMD64_Dr3,
+        0, 0, context->AMD64_Dr6, context->AMD64_Dr7,
+    };
+    setDebugRegisters(emu, dr);
+}
+
+#ifdef WOA
+NTSYSAPI NTSTATUS WINAPI NtGetContextThread(HANDLE thread, CONTEXT* context);
+
+void Box64EC_LoadResumeDebugRegisters(x64emu_t* emu, const ARM64EC_NT_CONTEXT* context)
+{
+    if ((context->ContextFlags & CONTEXT_DEBUG_REGISTERS) == CONTEXT_DEBUG_REGISTERS)
+        return;
+
+    // Windows may leave the debug registers out of the context passed to BeginSimulation.
+    CONTEXT debug = {.ContextFlags = CONTEXT_DEBUG_REGISTERS};
+    if (!NtGetContextThread((HANDLE)-2, &debug) &&
+        (debug.ContextFlags & CONTEXT_DEBUG_REGISTERS) == CONTEXT_DEBUG_REGISTERS)
+        debug_from_context(emu, (const ARM64EC_NT_CONTEXT*)&debug);
+}
+#endif
+
 void context_to_emu(ARM64EC_NT_CONTEXT* context, x64emu_t* emu)
 {
     const void* ymm;
 
+    emu->live_mxcsr = emu->live_fpcr = BOX64EC_MXCSR_UNKNOWN;   // not known after a reload
     if ((context->ContextFlags & CONTEXT_INTEGER) == CONTEXT_INTEGER) {
         R_RAX = context->X8;
         R_RCX = context->X0;
@@ -148,8 +177,11 @@ void context_to_emu(ARM64EC_NT_CONTEXT* context, x64emu_t* emu)
         R_RBP = context->Fp;
         R_RIP = context->Pc;
         emu->eflags.x64 = context->AMD64_EFlags;
+        emu->flags.no_tf = ACCESS_FLAG(F_TF);
         emu->df = d_none;
     }
+    if ((context->ContextFlags & CONTEXT_DEBUG_REGISTERS) == CONTEXT_DEBUG_REGISTERS)
+        debug_from_context(emu, context);
     if ((context->ContextFlags & CONTEXT_SEGMENTS) == CONTEXT_SEGMENTS) {
         R_CS = context->AMD64_SegCs;
         R_DS = context->AMD64_SegDs;
@@ -170,6 +202,64 @@ void context_to_emu(ARM64EC_NT_CONTEXT* context, x64emu_t* emu)
     }
     emu->win64_teb = (uint64_t)NtCurrentTeb();
     emu->segs_offs[_GS] = (uintptr_t)emu->win64_teb;
+}
+
+// the guest registers of a fault in JIT code are in the JIT register map
+void jit_arm_context_to_emu(ARM64_NT_CONTEXT* context, x64emu_t* emu)
+{
+    R_RAX = context->X10;
+    R_RCX = context->X11;
+    R_RDX = context->X12;
+    R_RBX = context->X8;
+    R_RSP = context->X20;
+    R_RBP = context->X21;
+    R_RSI = context->X16;
+    R_RDI = context->X17;
+    R_R8  = context->X15;
+    R_R9  = context->X6;
+    R_R10 = context->X23;
+    R_R11 = context->X9;
+    R_R12 = context->X22;
+    R_R13 = context->X25;
+    R_R14 = context->X26;
+    R_R15 = context->X19;
+    emu->eflags.x64 = context->X7;
+    // JIT code keeps the CALLRET stack pointer in x28, anything else is not live
+    if (context->X28 >= emu->callret_stack && context->X28 <= emu->callret_stack + emu->callret_size)
+        emu->callret_sp = context->X28;
+}
+
+void emu_to_jit_arm_context(x64emu_t* emu, ARM64_NT_CONTEXT* context)
+{
+    context->X10 = R_RAX;
+    context->X11 = R_RCX;
+    context->X12 = R_RDX;
+    context->X8  = R_RBX;
+    context->X20 = R_RSP;
+    context->X21 = R_RBP;
+    context->X16 = R_RSI;
+    context->X17 = R_RDI;
+    context->X15 = R_R8;
+    context->X6  = R_R9;
+    context->X23 = R_R10;
+    context->X9  = R_R11;
+    context->X22 = R_R12;
+    context->X25 = R_R13;
+    context->X26 = R_R14;
+    context->X19 = R_R15;
+    context->X7  = emu->eflags.x64;
+    context->X27 = R_RIP;
+}
+
+void Box64EC_DebugToContext(x64emu_t* emu, ARM64EC_NT_CONTEXT* context)
+{
+    context->ContextFlags |= CONTEXT_DEBUG_REGISTERS;
+    context->AMD64_Dr0 = emu->dr[0];
+    context->AMD64_Dr1 = emu->dr[1];
+    context->AMD64_Dr2 = emu->dr[2];
+    context->AMD64_Dr3 = emu->dr[3];
+    context->AMD64_Dr6 = emu->dr[6];
+    context->AMD64_Dr7 = emu->dr[7];
 }
 
 void emu_to_context(x64emu_t* emu, ARM64EC_NT_CONTEXT* context)
@@ -195,6 +285,8 @@ void emu_to_context(x64emu_t* emu, ARM64EC_NT_CONTEXT* context)
     context->X22 = R_R15;
     context->Pc  = R_RIP;
     context->AMD64_EFlags = flags;
+    if ((context->ContextFlags & CONTEXT_DEBUG_REGISTERS) == CONTEXT_DEBUG_REGISTERS)
+        Box64EC_DebugToContext(emu, context);
     context->AMD64_SegCs = R_CS;
     context->AMD64_SegDs = R_DS;
     context->AMD64_SegEs = R_ES;
@@ -232,19 +324,33 @@ static void write_live_mxcsr(uint32_t mxcsr)
         __os_arm64x_set_x64_information(0, mxcsr, NULL);
 }
 
+/* Remember the MXCSR known to be live: guest code rarely changes it */
 x64emu_t* Box64EC_ApplyLiveMxcsr(x64emu_t* emu)
 {
-    if (emu)
+    if (emu && emu->live_mxcsr != emu->mxcsr.x32) {
         write_live_mxcsr(emu->mxcsr.x32);
+        emu->live_mxcsr = emu->mxcsr.x32;
+        emu->live_fpcr = BOX64EC_MXCSR_UNKNOWN;
+    }
     return emu;
 }
 
 x64emu_t* Box64EC_CaptureLiveMxcsr(x64emu_t* emu)
 {
+    uint64_t fpcr, fpsr;
     uint32_t mxcsr;
 
-    if (emu && read_live_mxcsr(&mxcsr))
-        emu->mxcsr.x32 = mxcsr;
+    if (!emu)
+        return emu;
+    /* FPCR/FPSR key live_mxcsr, so arm64_ec_fast_resume can skip the getter */
+    __asm__ __volatile__("mrs %0, fpcr" : "=r"(fpcr));
+    __asm__ __volatile__("mrs %0, fpsr" : "=r"(fpsr));
+    if (read_live_mxcsr(&mxcsr)) {
+        emu->mxcsr.x32 = emu->live_mxcsr = mxcsr;
+        emu->live_fpcr = (uint32_t)fpcr;
+        emu->live_fpsr = (uint32_t)fpsr;
+    } else
+        emu->live_fpcr = BOX64EC_MXCSR_UNKNOWN;
     return emu;
 }
 
@@ -260,8 +366,17 @@ void Box64EC_CaptureContextMxcsr(ARM64EC_NT_CONTEXT* context)
 
 void Box64EC_ApplyContextMxcsr(ARM64EC_NT_CONTEXT* context)
 {
-    if (context)
-        write_live_mxcsr(context->AMD64_MxCsr);
+    CHPE_V2_CPU_AREA_INFO* area;
+    x64emu_t* emu;
+
+    if (!context)
+        return;
+    write_live_mxcsr(context->AMD64_MxCsr);
+    /* The live value no longer follows this thread's emu */
+    area = Box64EC_GetCpuArea();
+    emu = area ? (x64emu_t*)area->EmulatorData[EC_DATA_EMU] : NULL;
+    if (emu)
+        emu->live_mxcsr = emu->live_fpcr = BOX64EC_MXCSR_UNKNOWN;
 }
 
 void merge_eflags_from_emu(x64emu_t* emu, ARM64EC_NT_CONTEXT* context)

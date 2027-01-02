@@ -20,7 +20,7 @@
 #include "dynarec_arm64_functions.h"
 #include "../dynarec_helper.h"
 
-// emit SHL32 instruction, from s1 , shift s2, store result in s1 using s3 and s4 as scratch. s3 can be same as s2. s2 must be non-0
+// emit SHL32 instruction, from s1, shift s2, store result in s1 using s3 and s4 as scratch. s3 can be the same as s2. s2 must be non-0
 void emit_shl32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3, int s4)
 {
     MAYUSE(s2);
@@ -36,8 +36,7 @@ void emit_shl32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3
     }
     if(BOX64ENV(cputype)) {
         IFX(X_CF | X_OF) {
-            MOV32w(s4, rex.w?64:32);
-            SUBxw_REG(s4, s4, s2);
+            NEGw_REG(s4, s2);
             LSRxw_REG(s4, s1, s4);
             BFIw(xFlags, s4, F_CF, 1);
         }
@@ -48,8 +47,7 @@ void emit_shl32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3
             BFIw(xFlags, s4, F_OF, 1);
         }
         IFX(X_CF) {
-            MOV32w(s4, rex.w?64:32);
-            SUBxw_REG(s4, s4, s2);
+            NEGw_REG(s4, s2);
             LSRxw_REG(s4, s1, s4);
             BFIw(xFlags, s4, F_CF, 1);
         }
@@ -59,7 +57,7 @@ void emit_shl32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3
         STRxw_U12(s1, xEmu, offsetof(x64emu_t, res));
     }
     IFX2(X_OF, && BOX64ENV(cputype)) {
-        EORxw_REG_LSR(s3, xFlags, s1, rex.w?63:31);  // CF is set if OF is asked
+        EORxw_REG_LSR(s3, xFlags, s1, rex.w?63:31);  // CF is set if OF is requested
         BFIw(xFlags, s3, F_OF, 1);
     }
     int need_tst = 0;
@@ -89,7 +87,7 @@ void emit_shl32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3
     }
 }
 
-// emit SHL32 instruction, from s1 , constant c, store result in s1 using s3 and s4 as scratch
+// emit SHL32 instruction, from s1, constant c, store result in s1 using s3 and s4 as scratch
 void emit_shl32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, int s3, int s4)
 {
     if (!c) return;
@@ -142,7 +140,7 @@ void emit_shl32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, i
     if(BOX64ENV(cputype))
         IFX(X_OF) {
             IFX(X_SF) {} else {LSRxw(s4, s1, (rex.w)?63:31);}
-            EORxw_REG(s4, s4, xFlags);  // CF is set if OF is asked
+            EORxw_REG(s4, s4, xFlags);  // CF is set if OF is requested
             BFIw(xFlags, s4, F_OF, 1);
         }
     IFX(X_AF) {
@@ -161,7 +159,7 @@ void emit_shl32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, i
     }
 }
 
-// emit SHR32 instruction, from s1 , s2, store result in s1 using s3 and s4 as scratch, s2 can be same as s3
+// emit SHR32 instruction, from s1, s2, store result in s1 using s3 and s4 as scratch, s2 can be the same as s3
 void emit_shr32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3, int s4)
 {
     MAYUSE(s2);
@@ -219,7 +217,7 @@ void emit_shr32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3
     }
 }
 
-// emit SHR32 instruction, from s1 , constant c, store result in s1 using s3 and s4 as scratch
+// emit SHR32 instruction, from s1, constant c, store result in s1 using s3 and s4 as scratch
 void emit_shr32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, int s3, int s4)
 {
     if (!c) return;
@@ -279,7 +277,7 @@ void emit_shr32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, i
     }
 }
 
-// emit SAR32 instruction, from s1 , s2, store result in s1 using s3 and s4 as scratch, s2 can be same as s3
+// emit SAR32 instruction, from s1, s2, store result in s1 using s3 and s4 as scratch, s2 can be the same as s3
 void emit_sar32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3, int s4)
 {
     MAYUSE(s2);
@@ -332,7 +330,7 @@ void emit_sar32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3
     }
 }
 
-// emit SAR32 instruction, from s1 , constant c, store result in s1 using s3 and s4 as scratch
+// emit SAR32 instruction, from s1, constant c, store result in s1 using s3 and s4 as scratch
 void emit_sar32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, int s3, int s4)
 {
     if (!c) return;
@@ -383,7 +381,7 @@ void emit_sar32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, i
     }
 }
 
-// emit SHL8 instruction, from s1 , shift s2, store result in s1 using s3 and s4 as scratch. s3 can be same as s2
+// emit SHL8 instruction, from s1, shift s2, store result in s1 using s3 and s4 as scratch. s3 can be the same as s2
 void emit_shl8(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3, int s4)
 {
     MAYUSE(s2);
@@ -424,7 +422,7 @@ void emit_shl8(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3, int s4)
     if(BOX64ENV(cputype))
         IFX(X_OF) {
             LSRw(s3, s1, 7);
-            EORw_REG(s4, s3, xFlags);  // CF is set if OF is asked
+            EORw_REG(s4, s3, xFlags);  // CF is set if OF is requested
             BFIw(xFlags, s4, F_OF, 1);
         }
     COMP_ZFSF(s1, 8)
@@ -439,7 +437,7 @@ void emit_shl8(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3, int s4)
     }
 }
 
-// emit SHL8 instruction, from s1 , constant c, store result in s1 using s3 and s4 as scratch
+// emit SHL8 instruction, from s1, constant c, store result in s1 using s3 and s4 as scratch
 void emit_shl8c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s4)
 {
     if(!c)
@@ -475,7 +473,7 @@ void emit_shl8c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s
     }
     if(BOX64ENV(cputype))
         IFX(X_OF) {
-            EORw_REG_LSR(s4, xFlags, s1, 7);  // CF is set if OF is asked
+            EORw_REG_LSR(s4, xFlags, s1, 7);  // CF is set if OF is requested
             BFIw(xFlags, s4, F_OF, 1);
         }
     COMP_ZFSF(s1, 8)
@@ -490,7 +488,7 @@ void emit_shl8c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s
     }
 }
 
-// emit SHR8 instruction, from s1 , s2, store result in s1 using s3 and s4 as scratch, s2 can be same as s3
+// emit SHR8 instruction, from s1, s2, store result in s1 using s3 and s4 as scratch, s2 can be the same as s3
 void emit_shr8(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3, int s4)
 {
     MAYUSE(s2);
@@ -533,7 +531,7 @@ void emit_shr8(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3, int s4)
     }
 }
 
-// emit SHR8 instruction, from s1 , constant c, store result in s1 using s3 and s4 as scratch
+// emit SHR8 instruction, from s1, constant c, store result in s1 using s3 and s4 as scratch
 void emit_shr8c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s4)
 {
     if (!c) return;
@@ -577,7 +575,7 @@ void emit_shr8c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s
     }
 }
 
-// emit SAR8 instruction, from s1 , shift s2, store result in s1 using s3 and s4 as scratch, s2 can be same as s3
+// emit SAR8 instruction, from s1, shift s2, store result in s1 using s3 and s4 as scratch, s2 can be the same as s3
 void emit_sar8(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3, int s4)
 {
     IFX(X_PEND) {
@@ -611,7 +609,7 @@ void emit_sar8(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3, int s4)
     }
 }
 
-// emit SAR8 instruction, from s1 , constant c, store result in s1 using s3 and s4 as scratch
+// emit SAR8 instruction, from s1, constant c, store result in s1 using s3 and s4 as scratch
 void emit_sar8c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s4)
 {
     if (!c) return;
@@ -661,7 +659,7 @@ void emit_sar8c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s
     }
 }
 
-// emit SHL16 instruction, from s1 , shift s2, store result in s1 using s3 and s4 as scratch. s3 can be same as s2
+// emit SHL16 instruction, from s1, shift s2, store result in s1 using s3 and s4 as scratch. s3 can be the same as s2
 void emit_shl16(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3, int s4)
 {
     IFX(X_PEND) {
@@ -698,7 +696,7 @@ void emit_shl16(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3, int s4)
     if(BOX64ENV(cputype))
         IFX(X_OF) {
             LSRw(s3, s1, 15);
-            EORw_REG(s4, s3, xFlags);  // CF is set if OF is asked
+            EORw_REG(s4, s3, xFlags);  // CF is set if OF is requested
             BFIw(xFlags, s4, F_OF, 1);
         }
     COMP_ZFSF(s1, 16)
@@ -713,7 +711,7 @@ void emit_shl16(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3, int s4)
     }
 }
 
-// emit SHL16 instruction, from s1 , constant c, store result in s1 using s3 and s4 as scratch
+// emit SHL16 instruction, from s1, constant c, store result in s1 using s3 and s4 as scratch
 void emit_shl16c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s4)
 {
     if (!c) return;
@@ -748,7 +746,7 @@ void emit_shl16c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int 
     }
     if(BOX64ENV(cputype))
         IFX(X_OF) {
-            EORw_REG_LSR(s4, xFlags, s1, 15);  // CF is set if OF is asked
+            EORw_REG_LSR(s4, xFlags, s1, 15);  // CF is set if OF is requested
             BFIw(xFlags, s4, F_OF, 1);
         }
     COMP_ZFSF(s1, 16)
@@ -767,7 +765,7 @@ void emit_shl16c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int 
     }
 }
 
-// emit SHR16 instruction, from s1 , s2, store result in s1 using s3 and s4 as scratch, s2 can be same as s3
+// emit SHR16 instruction, from s1, s2, store result in s1 using s3 and s4 as scratch, s2 can be the same as s3
 void emit_shr16(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3, int s4)
 {
     IFX(X_PEND) {
@@ -806,7 +804,7 @@ void emit_shr16(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3, int s4)
     }
 }
 
-// emit SHR16 instruction, from s1 , constant c, store result in s1 using s3 and s4 as scratch
+// emit SHR16 instruction, from s1, constant c, store result in s1 using s3 and s4 as scratch
 void emit_shr16c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s4)
 {
     if(!c)
@@ -851,7 +849,7 @@ void emit_shr16c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int 
     }
 }
 
-// emit SAR16 instruction, from s1 , shift s2, store result in s1 using s3 and s4 as scratch, s2 can be same as s3
+// emit SAR16 instruction, from s1, shift s2, store result in s1 using s3 and s4 as scratch, s2 can be the same as s3
 void emit_sar16(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3, int s4)
 {
     IFX(X_PEND) {
@@ -885,7 +883,7 @@ void emit_sar16(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s3, int s4)
     }
 }
 
-// emit SAR16 instruction, from s1 , constant c, store result in s1 using s3 and s4 as scratch
+// emit SAR16 instruction, from s1, constant c, store result in s1 using s3 and s4 as scratch
 void emit_sar16c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s4)
 {
     if (!c) return;
@@ -919,7 +917,7 @@ void emit_sar16c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int 
         emit_pf(dyn, ninst, s1, s4);
     }
 }
-// emit ROL32 instruction, from s1 , constant c, store result in s1 using s3 and s4 as scratch
+// emit ROL32 instruction, from s1, constant c, store result in s1 using s3 and s4 as scratch
 void emit_rol32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, int s3, int s4)
 {
     MAYUSE(rex); MAYUSE(s1); MAYUSE(s3); MAYUSE(s4);
@@ -944,7 +942,7 @@ void emit_rol32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, i
         }
 }
 
-// emit ROR32 instruction, from s1 , constant c, store result in s1 using s3 and s4 as scratch
+// emit ROR32 instruction, from s1, constant c, store result in s1 using s3 and s4 as scratch
 void emit_ror32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, int s3, int s4)
 {
     MAYUSE(s1); MAYUSE(s3); MAYUSE(s4);
@@ -969,7 +967,7 @@ void emit_ror32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, i
         }
 }
 
-// emit ROL8 instruction, from s1 , constant c, store result in s1 using s3 and s4 as scratch
+// emit ROL8 instruction, from s1, constant c, store result in s1 using s3 and s4 as scratch
 void emit_rol8c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s4, int modreg)
 {
     MAYUSE(s1); MAYUSE(s3); MAYUSE(s4);
@@ -996,7 +994,7 @@ void emit_rol8c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s
     }
 }
 
-// emit ROR8 instruction, from s1 , constant c, store result in s1 using s3 and s4 as scratch
+// emit ROR8 instruction, from s1, constant c, store result in s1 using s3 and s4 as scratch
 void emit_ror8c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s4, int modreg)
 {
     MAYUSE(s1); MAYUSE(s3); MAYUSE(s4);
@@ -1024,7 +1022,7 @@ void emit_ror8c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s
         }
 }
 
-// emit ROL16 instruction, from s1 , constant c, store result in s1 using s3 and s4 as scratch
+// emit ROL16 instruction, from s1, constant c, store result in s1 using s3 and s4 as scratch
 void emit_rol16c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s4, int modreg)
 {
     MAYUSE(s1); MAYUSE(s3); MAYUSE(s4);
@@ -1052,7 +1050,7 @@ void emit_rol16c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int 
         }
 }
 
-// emit ROR16 instruction, from s1 , constant c, store result in s1 using s3 and s4 as scratch
+// emit ROR16 instruction, from s1, constant c, store result in s1 using s3 and s4 as scratch
 void emit_ror16c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s4, int modreg)
 {
     MAYUSE(s1); MAYUSE(s3); MAYUSE(s4);
@@ -1079,7 +1077,7 @@ void emit_ror16c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int 
         }
 }
 
-// emit RCL8 instruction, from s1 , constant c, store result in s1 using s3 and s4 as scratch
+// emit RCL8 instruction, from s1, constant c, store result in s1 using s3 and s4 as scratch
 void emit_rcl8c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s4)
 {
     MAYUSE(s1); MAYUSE(s3); MAYUSE(s4);
@@ -1110,7 +1108,7 @@ void emit_rcl8c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s
         }
 }
 
-// emit RCR8 instruction, from s1 , constant c, store result in s1 using s3 and s4 as scratch
+// emit RCR8 instruction, from s1, constant c, store result in s1 using s3 and s4 as scratch
 void emit_rcr8c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s4)
 {
     MAYUSE(s1); MAYUSE(s3); MAYUSE(s4);
@@ -1138,7 +1136,7 @@ void emit_rcr8c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s
     }
 }
 
-// emit RCL16 instruction, from s1 , constant c, store result in s1 using s3 and s4 as scratch
+// emit RCL16 instruction, from s1, constant c, store result in s1 using s3 and s4 as scratch
 void emit_rcl16c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s4)
 {
     MAYUSE(s1); MAYUSE(s3); MAYUSE(s4);
@@ -1175,7 +1173,7 @@ void emit_rcl16c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int 
         }
 }
 
-// emit RCR16 instruction, from s1 , constant c, store result in s1 using s3 and s4 as scratch
+// emit RCR16 instruction, from s1, constant c, store result in s1 using s3 and s4 as scratch
 void emit_rcr16c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int s4)
 {
     MAYUSE(s1); MAYUSE(s3); MAYUSE(s4);
@@ -1204,7 +1202,7 @@ void emit_rcr16c(dynarec_arm_t* dyn, int ninst, int s1, uint32_t c, int s3, int 
     }
 }
 
-// emit RCL32/RCL64 instruction, from s1 , constant c, store result in s1 using s3 and s4 as scratch
+// emit RCL32/RCL64 instruction, from s1, constant c, store result in s1 using s3 and s4 as scratch
 void emit_rcl32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, int s3, int s4)
 {
     MAYUSE(s1); MAYUSE(s3); MAYUSE(s4);
@@ -1242,7 +1240,7 @@ void emit_rcl32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, i
         BFIw(xFlags, s3, F_OF, 1);
     }
 }
-// emit RCR32/RCR64 instruction, from s1 , constant c, store result in s1 using s3 and s4 as scratch
+// emit RCR32/RCR64 instruction, from s1, constant c, store result in s1 using s3 and s4 as scratch
 void emit_rcr32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, int s3, int s4)
 {
     MAYUSE(s1); MAYUSE(s3); MAYUSE(s4);
@@ -1274,10 +1272,15 @@ void emit_rcr32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, uint32_t c, i
     }
 }
 
-// emit RCL32/RCL64 instruction, from s1 , shift s2 (destroyed), store result in s1 using s3 and s4 as scratch
-void emit_rcl32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3, int s4, int s5)
+// emit RCL32/RCL64 instruction, from s1, shift s2 (destroyed), store result in s1 using s3 and s4 as scratch
+void emit_rcl32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3, int s4)
 {
     MAYUSE(s1); MAYUSE(s3); MAYUSE(s4);
+#ifdef BOX64EC
+    int s5 = s3;    // no x6 (guest R9), so s3 is reused and the new CF waits in F_res2
+#else
+    int s5 = x6;
+#endif
 
     if(BOX64ENV(cputype)) {
         IFX(X_OF|X_CF) {
@@ -1292,6 +1295,11 @@ void emit_rcl32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3
             LSRxw_REG(s3, s1, s4);
         }
     }
+#ifdef BOX64EC
+    IFX(BOX64ENV(cputype)?(X_OF|X_CF):X_CF) {
+        BFIw(xFlags, s3, F_res2, 1);
+    }
+#endif
     if(!BOX64ENV(cputype))
         IFX(X_OF) {
             LSRxw(s4, s1, rex.w?62:30);
@@ -1313,64 +1321,65 @@ void emit_rcl32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3
         SUBw_U12(s2, s2, 1);    //s2 = c-1 now
         LSLxw_REG(s5, s5, s2);
         ORRxw_REG(s4, s4, s5);
-        MOVZw(s5, rex.w?64:32); // -1 to compensate from the c-1 is s2
+        MOVZw(s5, rex.w?64:32); // -1 to compensate for c-1 in s2
         SUBw_REG(s5, s5, s2);
         LSRxw_REG(s1, s1, s5);
         ORRxw_REG(s1, s1, s4);
     }
     IFX(X_CF) {
+#ifdef BOX64EC
+        BFXILw(xFlags, xFlags, F_res2, 1);
+#else
         BFIw(xFlags, s3, F_CF, 1);
+#endif
     }
     IFX2(X_OF, && BOX64ENV(cputype)) {
+#ifdef BOX64EC
+        UBFXw(s3, xFlags, F_res2, 1);
+#endif
         EORxw_REG_LSR(s3, s3, s1, rex.w?63:31);
         BFIw(xFlags, s3, F_OF, 1);
     }
-}
-// emit RCR32/RCR64 instruction, from s1 , shift s2, store result in s1 using s3 and s4 as scratch
-void emit_rcr32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3, int s4, int s5)
-{
-    MAYUSE(s1); MAYUSE(s3); MAYUSE(s4);
-
-    IFX2(X_OF, && !BOX64ENV(cputype)) {
-        EORxw_REG_LSR(s3, xFlags, s1, rex.w?63:31);
-        BFIw(xFlags, s3, F_OF, 1);
-    }
-    SUBw_U12(s4, s2, 1);
-    IFX(X_CF) {
-        LSRxw_REG(s3, s1, s4);
-        BFIw(xFlags, s3, F_res2, 1); // saving the value without reserving s3
-    }
-    CBNZw(s4, 4+4*3);
-    /*if(c==1)*/
-    {
-        LSRxw(s1, s1, 1);
-        BFIxw(s1, xFlags, rex.w?63:31, 1);
-        B(4+4*9);
-    } 
-    /*else*/
-    {
-        LSRxw_REG(s5, s1, s2);
-        UBFXw(s4, xFlags, 0, 1);
-        MOVZw(s3, (rex.w?64:32));
-        SUBx_REG(s3, s3, s2);
-        LSLxw_REG(s4, s4, s3);
-        ORRxw_REG(s5, s5, s4);
-        ADDx_U12(s3, s3, 1);
-        LSLxw_REG(s1, s1, s3);
-        ORRxw_REG(s1, s1, s5);
-    }
-    IFX(X_CF) {
-        BFXILw(xFlags, xFlags, F_res2, 1);
+#ifdef BOX64EC
+    IFX(BOX64ENV(cputype)?(X_OF|X_CF):X_CF) {
         BFCw(xFlags, F_res2, 1);
     }
+#endif
+}
+// emit RCR32/RCR64 instruction, from s1, shift s2 (destroyed), store result in s1 using s3 and s4 as scratch
+void emit_rcr32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s3, int s4)
+{
+    IFX2(X_OF, && !BOX64ENV(cputype)) {
+        EORxw_REG_LSR(s3, xFlags, s1, rex.w ? 63 : 31);
+        BFIw(xFlags, s3, F_OF, 1);
+    }
+    SUBw_U12(s2, s2, 1);
+    CBNZw(s2, GETMARK - dyn->native_size);
+    IFX(X_CF) {
+        MOVw_REG(s3, s1);
+    }
+    LSRxw(s1, s1, 1);
+    BFIxw(s1, xFlags, rex.w ? 63 : 31, 1);
+    B(GETMARK2 - dyn->native_size);
+    MARK;
+    MVNw_REG(s3, s2);
+    LSLxw(s4, s1, 1);
+    BFIxw(s4, xFlags, 0, 1);
+    LSLxw_REG(s4, s4, s3);
+    LSRxw_REG(s3, s1, s2);
+    ORRxw_REG_LSR(s1, s4, s3, 1);
+    MARK2;
+    IFX(X_CF) {
+        BFIw(xFlags, s3, F_CF, 1);
+    }
     IFX2(X_OF, && BOX64ENV(cputype)) {
-        LSRxw(s4, s1, rex.w?62:30);
+        LSRxw(s4, s1, rex.w ? 62 : 30);
         EORw_REG_LSR(s4, s4, s4, 1);
         BFIw(xFlags, s4, F_OF, 1);
     }
 }
 
-// emit SHRD32 instruction, from s1, fill s2 , constant c, store result in s1 using s3 and s4 as scratch
+// emit SHRD32 instruction, from s1, fill s2, constant c, store result in s1 using s3 and s4 as scratch
 void emit_shrd32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, uint32_t c, int s3, int s4)
 {
     IFX(X_PEND) {
@@ -1484,7 +1493,7 @@ void emit_shld32c(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, uint
     }
 }
 
-// emit SHRD32 instruction, from s1, fill s2 , shift s5, store result in s1 using s3 and s4 as scratch
+// emit SHRD32 instruction, from s1, fill s2, shift s5, store result in s1 using s3 and s4 as scratch
 void emit_shrd32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s5, int s3, int s4)
 {
     IFX(X_PEND) {
@@ -1508,8 +1517,7 @@ void emit_shrd32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s
         RORxw_REG(s1, s1, s5);
     } else {
         LSRxw_REG(s1, s1, s5);
-        SUBxw_U12(s3, s5, rex.w?64:32);
-        NEGxw_REG(s3, s3);
+        NEGw_REG(s3, s5);
         LSLxw_REG(s3, s2, s3);
         ORRxw_REG(s1, s1, s3);
     }
@@ -1557,8 +1565,7 @@ void emit_shld32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s
     } else {
         SET_DFNONE();
     }
-    MOV32w(s3, (rex.w?64:32));
-    SUBw_REG(s3, s3, s5);
+    NEGw_REG(s3, s5);
     if(BOX64ENV(cputype)) {
         IFX(X_CF|X_OF) {
             LSRxw_REG(s4, s1, s3);
@@ -1617,14 +1624,15 @@ void emit_shld32(dynarec_arm_t* dyn, int ninst, rex_t rex, int s1, int s2, int s
     }
 }
 
-// emit SHRD16 instruction, from s1, fill s2 , constant c, store result in s1 using s3 and s4 as scratch
+// emit SHRD16 instruction, from s1, fill s2, constant c, store result in s1 using s3 and s4 as scratch
 void emit_shrd16c(dynarec_arm_t* dyn, int ninst, int s1, int s2, uint32_t c, int s3, int s4)
 {
     c&=0x1f;
     IFX(X_PEND) {
         MOV32w(s3, c);
+        ORRw_REG_LSL(s3, s3, s2, 16);   // store fill in the upper half, the deferred handler needs it for OF
+        STRw_U12(s3, xEmu, offsetof(x64emu_t, op2));
         STRH_U12(s1, xEmu, offsetof(x64emu_t, op1));
-        STRH_U12(s3, xEmu, offsetof(x64emu_t, op2));
         SET_DF(s4, d_shrd16);
     } else {
         SET_DFNONE();
@@ -1661,12 +1669,13 @@ void emit_shrd16c(dynarec_arm_t* dyn, int ninst, int s1, int s2, uint32_t c, int
     }
 }
 
-// emit SHRD16 instruction, from s1, fill s2 , shift s5, store result in s1 using s3 and s4 as scratch
+// emit SHRD16 instruction, from s1, fill s2, shift s5, store result in s1 using s3 and s4 as scratch
 void emit_shrd16(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s5, int s3, int s4)
 {
     IFX(X_PEND) {
         STRH_U12(s1, xEmu, offsetof(x64emu_t, op1));
-        STRH_U12(s5, xEmu, offsetof(x64emu_t, op2));
+        ORRw_REG_LSL(s3, s5, s2, 16);   // store fill in the upper half, needed for count > 16
+        STRw_U12(s3, xEmu, offsetof(x64emu_t, op2));
         // same flags computation as with shl64/shl32
         SET_DF(s4, d_shrd16);
     } else {
@@ -1715,8 +1724,9 @@ void emit_shld16c(dynarec_arm_t* dyn, int ninst, int s1, int s2, uint32_t c, int
     c&=0x1f;
     IFX(X_PEND) {
         MOV32w(s3, c);
+        ORRw_REG_LSL(s3, s3, s2, 16);   // store fill in the upper half, the deferred handler needs it for OF
+        STRw_U12(s3, xEmu, offsetof(x64emu_t, op2));
         STRH_U12(s1, xEmu, offsetof(x64emu_t, op1));
-        STRH_U12(s3, xEmu, offsetof(x64emu_t, op2));
         SET_DF(s4, d_shld16);
     } else {
         SET_DFNONE();
@@ -1770,7 +1780,8 @@ void emit_shld16(dynarec_arm_t* dyn, int ninst, int s1, int s2, int s5, int s3, 
 {
     IFX(X_PEND) {
         STRH_U12(s1, xEmu, offsetof(x64emu_t, op1));
-        STRH_U12(s5, xEmu, offsetof(x64emu_t, op2));
+        ORRw_REG_LSL(s3, s5, s2, 16);   // store fill in the upper half, needed for count > 16
+        STRw_U12(s3, xEmu, offsetof(x64emu_t, op2));
         SET_DF(s4, d_shld16);
     } else {
         SET_DFNONE();

@@ -455,7 +455,7 @@ uintptr_t dynarec64_00_2(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                     }
                 } else {
                     addr = geted(dyn, addr, ninst, nextop, &ed, x2, x1, &fixedaddress, rex, &lock, 1, 0);
-                    if(!lock && BOX64ENV(unity) && !VolatileRangesContains(ip) && ((fixedaddress==0x80) || (fixedaddress==0x84) || (fixedaddress==0xc0) || (fixedaddress==0xc4))) {
+                    if(!lock && VolatileFenceNeedsUnityFence(ip, fixedaddress)) {
                         DMB_ISH();
                         lock = 1;
                     }
@@ -513,7 +513,7 @@ uintptr_t dynarec64_00_2(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                 MVxw(gd, ed);
             } else {
                 addr = geted(dyn, addr, ninst, nextop, &ed, x2, x1, &fixedaddress, rex, &lock, 1, 0);
-                if(!lock && BOX64ENV(unity) && !VolatileRangesContains(ip) && ((fixedaddress==0x80) || (fixedaddress==0x84) || (fixedaddress==0xc0) || (fixedaddress==0xc4))) {
+                if(!lock && VolatileFenceNeedsUnityFence(ip, fixedaddress)) {
                     lock = 1;
                 }
                 SMREADLOCK(lock);
@@ -605,7 +605,6 @@ uintptr_t dynarec64_00_2(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
             switch ((nextop >> 3) & 7) {
                 case 0:
                     INST_NAME("POP Ed");
-                    MARK_LEAF_RSP(LEAF_RSP_PUSHPOP);
                     SMREAD();
                     MARKREGsdz(xRSP);
                     if (MODREG) {
@@ -613,16 +612,11 @@ uintptr_t dynarec64_00_2(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                         MARKREGdz(ed);
                         POP1z(ed);
                     } else {
-                        POP1z(x2); // so this can handle POP [ESP] and maybe some variant too
-                        addr = geted(dyn, addr, ninst, nextop, &ed, x3, x1, &fixedaddress, rex, NULL, 1, 0);
-                        if (ed == xRSP) {
-                            SDz(x2, ed, fixedaddress);
-                        } else {
-                            // complicated to just allow a segfault that can be recovered correctly
-                            ADDIz(xRSP, xRSP, rex.is32bits ? -4 : -8);
-                            SDz(x2, ed, fixedaddress);
-                            ADDIz(xRSP, xRSP, rex.is32bits ? 4 : 8);
-                        }
+                        const int size = rex.is32bits ? 4 : 8;
+                        LDz(x2, xRSP, 0);
+                        addr = geted_pop(dyn, addr, ninst, nextop, &ed, &fixedaddress, rex, size);
+                        SDz(x2, ed, fixedaddress);
+                        ADDIz(xRSP, xRSP, size);
                         SMWRITE();
                     }
                     break;
@@ -679,7 +673,6 @@ uintptr_t dynarec64_00_2(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
             }
             break;
         case 0x9A:
-            MARK_LEAF_CALL();
             if (rex.is32bits) {
                 DEFAULT;
             } else {
@@ -716,7 +709,6 @@ uintptr_t dynarec64_00_2(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
             break;
         case 0x9C:
             INST_NAME("PUSHF");
-            MARK_LEAF_RSP(LEAF_RSP_PUSHPOP);
             READFLAGS(X_ALL);
             RESTORE_EFLAGS(x1);
             if (!rex.is32bits) UP32_READ(xRSP);
@@ -724,7 +716,6 @@ uintptr_t dynarec64_00_2(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
             break;
         case 0x9D:
             INST_NAME("POPF");
-            MARK_LEAF_RSP(LEAF_RSP_PUSHPOP);
             SETFLAGS(X_ALL, SF_SET_NODF, NAT_FLAGS_NOFUSION);
             if (!rex.is32bits) UP32_READ(xRSP);
             POP1z(xFlags);

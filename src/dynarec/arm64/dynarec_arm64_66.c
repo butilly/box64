@@ -121,7 +121,10 @@ uintptr_t dynarec64_66(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
                 addr = dynarec64_66F30F(dyn, addr, ip, ninst, rex, ok, need_epilog);
                 break;
             default:
-                addr = dynarec64_660F(dyn, addr, ip, ninst, rex, ok, need_epilog);
+                if (PK(0) == 0x01 && (PK(1) & 0x38) == 0x20) // SMSW
+                    addr = dynarec64_0F(dyn, addr, ip, ninst, rex, ok, need_epilog);
+                else
+                    addr = dynarec64_660F(dyn, addr, ip, ninst, rex, ok, need_epilog);
             }
             break;
 
@@ -605,7 +608,7 @@ uintptr_t dynarec64_66(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
             nextop = F8;
             GETEW(x1, 0);
             GETGW(x2);
-            emit_test16(dyn, ninst, x1, x2, x3, x4, x5);
+            emit_test16(dyn, ninst, x1, x2, x3, x4);
             break;
 
         case 0x87:
@@ -668,7 +671,7 @@ uintptr_t dynarec64_66(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
         case 0x8B:
             INST_NAME("MOV Gw, Ew");
             nextop = F8;
-            GETGD;  // don't need GETGW neither
+            GETGD;  // don't need GETGW either
             if(MODREG) {
                 ed = TO_NAT((nextop & 7) + (rex.b << 3));
                 if(ed!=gd) {
@@ -738,14 +741,17 @@ uintptr_t dynarec64_66(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
             switch((nextop>>3)&7) {
                 case 0:
                     INST_NAME("POP Ew");
-                    POP1_16(x1);
                     if (MODREG) {
+                        POP1_16(x1);
                         wback = TO_NAT((nextop & 7) + (rex.b << 3));
                         BFIz(wback, x1, 0, 16);
                     } else {
                         SMREAD();
-                        addr = geted(dyn, addr, ninst, nextop, &wback, x2, &fixedaddress, &unscaled, 0xfff<<1, 1, rex, NULL, 0, 0);
-                        STH(x1, wback, fixedaddress);
+                        LDRH_U12(x2, xRSP, 0);
+                        addr = geted_pop(dyn, addr, ninst, nextop, &wback, &fixedaddress, &unscaled, rex, 2);
+                        STH(x2, wback, fixedaddress);
+                        ADDz_U12(xRSP, xRSP, 2);
+                        SMWRITE();
                     }
                     break;
                 default:
@@ -778,7 +784,7 @@ uintptr_t dynarec64_66(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
         case 0x99:
             INST_NAME("CWD");
             SXTHw(x1, xRAX);    // sign extend ax to x1
-            BFXILx(xRDX, x1, 16, 16);   // insert high 16bits of x1 as low DX
+            BFXILx(xRDX, x1, 16, 16);   // insert upper 16 bits of x1 into low DX
             break;
         case 0x9C:
             INST_NAME("PUSHF");
@@ -884,20 +890,23 @@ uintptr_t dynarec64_66(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
             if(rex.rep) {
                 INST_NAME("REP MOVSW");
                 CBZx_NEXT(xRCX);
+                NOLRCPC();
                 if(rex.is67 && !rex.is32bits) {
                     MOVw_REG(xRDI, xRDI);
                     MOVw_REG(xRSI, xRSI);
                 }
                 TBNZ_MARK2(xFlags, F_DF);
                 MARK;   // Part with DF==0
-                LDRH_S9_postindex(x1, xRSI, 2);
+                LDRH_U12(x1, xRSI, 0);
                 STRH_S9_postindex(x1, xRDI, 2);
+                ADDx_U12(xRSI, xRSI, 2);
                 SUBx_U12(xRCX, xRCX, 1);
                 CBNZx_MARK(xRCX);
                 B_NEXT_nocond;
                 MARK2;  // Part with DF==1
-                LDRH_S9_postindex(x1, xRSI, -2);
+                LDRH_U12(x1, xRSI, 0);
                 STRH_S9_postindex(x1, xRDI, -2);
+                SUBx_U12(xRSI, xRSI, 2);
                 SUBx_U12(xRCX, xRCX, 1);
                 CBNZx_MARK2(xRCX);
                 // done
@@ -908,8 +917,9 @@ uintptr_t dynarec64_66(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
                     MOVw_REG(xRSI, xRSI);
                 }
                 GETDIR(x3, 2);
-                LDRH_U12(x1, xRSI, 0);
-                STRH_U12(x1, xRDI, 0);
+                unscaled = 0;
+                LDH(x1, xRSI, 0);
+                STH(x1, xRDI, 0);
                 ADDy_REG(xRSI, xRSI, x3);
                 ADDy_REG(xRDI, xRDI, x3);
             }
@@ -928,6 +938,7 @@ uintptr_t dynarec64_66(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
                 } else
                     SETFLAGS(X_ALL, SF_SET_PENDING);
                 CBZx_NEXT(xRCX);
+                NOLRCPC();
                 if(rex.is67 && !rex.is32bits) {
                     MOVw_REG(xRDI, xRDI);
                     MOVw_REG(xRSI, xRSI);
@@ -950,6 +961,7 @@ uintptr_t dynarec64_66(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
                 CBNZx_MARK2(xRCX);
                 MARK3;  // end
                 emit_cmp16(dyn, ninst, x1, x2, x3, x4, x5);
+                STOP_NATIVE_FLAGS(dyn, ninst);
                 break;
             default:
                 INST_NAME("CMPSW");
@@ -973,13 +985,14 @@ uintptr_t dynarec64_66(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
             SETFLAGS(X_ALL, SF_SET_PENDING);
             u16 = F16;
             UBFXx(x1, xRAX, 0, 16);
-            emit_test16c(dyn, ninst, x1, u16, x3, x4, x5);
+            emit_test16c(dyn, ninst, x1, u16, x3, x4);
             break;
 
         case 0xAB:
             if(rex.rep) {
                 INST_NAME("REP STOSW");
                 CBZx_NEXT(xRCX);
+                NOLRCPC();
                 if(rex.is67 && !rex.is32bits) {
                     MOVw_REG(xRDI, xRDI);
                 }
@@ -1001,7 +1014,8 @@ uintptr_t dynarec64_66(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
                     MOVw_REG(xRDI, xRDI);
                 }
                 GETDIR(x3, 2);
-                STRH_U12(xRAX, xRDI, 0);
+                unscaled = 0;
+                STH(xRAX, xRDI, 0);
                 ADDy_REG(xRDI, xRDI, x3);
             }
             SMWRITE();
@@ -1050,6 +1064,7 @@ uintptr_t dynarec64_66(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
                 } else
                     SETFLAGS(X_ALL, SF_SET_PENDING);
                 CBZx_NEXT(xRCX);
+                NOLRCPC();
                 if(rex.is67 && !rex.is32bits) {
                     MOVw_REG(xRDI, xRDI);
                 }
@@ -1070,6 +1085,7 @@ uintptr_t dynarec64_66(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
                 CBNZx_MARK2(xRCX);
                 MARK3;  // end
                 emit_cmp16(dyn, ninst, x1, x2, x3, x4, x5);
+                STOP_NATIVE_FLAGS(dyn, ninst);
                 break;
             default:
                 INST_NAME("SCASW");
@@ -1557,7 +1573,7 @@ uintptr_t dynarec64_66(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
                     SETFLAGS(X_ALL, SF_SET_PENDING);
                     GETEW(x1, 2);
                     u16 = F16;
-                    emit_test16c(dyn, ninst, x1, u16, x3, x4, x5);
+                    emit_test16c(dyn, ninst, x1, u16, x3, x4);
                     break;
                 case 2:
                     INST_NAME("NOT Ew");

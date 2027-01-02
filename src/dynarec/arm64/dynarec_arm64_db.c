@@ -183,101 +183,55 @@ uintptr_t dynarec64_DB(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
                 INST_NAME("FISTTP Ed, ST0");
                 v1 = x87_get_st(dyn, ninst, x1, x2, 0, NEON_CACHE_ST_D);
                 addr = geted(dyn, addr, ninst, nextop, &wback, x2, &fixedaddress, &unscaled, 0xfff<<2, 3, rex, NULL, 0, 0);
-                s0 = fpu_get_scratch(dyn, ninst);
-                if(cpuext.frintts) {
+                if (cpuext.frintts) {
+                    s0 = fpu_get_scratch(dyn, ninst);
                     FRINT32ZD(s0, v1);
                     FCVTZSwD(x5, s0);
                     STW(x5, wback, fixedaddress);
                 } else {
-                    MRS_fpsr(x5);
-                    BFCw(x5, FPSR_IOC, 1);   // reset IOC bit
-                    BFCw(x5, FPSR_QC, 1);   // reset QC bit
-                    MSR_fpsr(x5);
-                    FRINTZD(s0, v1);
-                    VFCVTZSd(s0, s0);
-                    SQXTN_S_D(s0, s0);
+                    s0 = emit_x87_integer_store_value(dyn, ninst, v1, 32, 0, 1);
                     VST32(s0, wback, fixedaddress);
-                    MRS_fpsr(x5);   // get back FPSR to check the IOC bit
-                    TBNZ_MARK2(x5, FPSR_IOC);
-                    TBNZ_MARK2(x5, FPSR_QC);
-                    B_MARK3_nocond;
-                    MARK2;
-                    MOV32w(x5, 0x80000000);
-                    STW(x5, wback, fixedaddress);
-                    MARK3;
                 }
                 X87_POP_OR_FAIL(dyn, ninst, x3);
                 break;
             case 2:
-                INST_NAME("FIST Ed, ST0");
-                v1 = x87_get_st(dyn, ninst, x1, x2, 0, NEON_CACHE_ST_D);
-                u8 = x87_setround(dyn, ninst, x1, x2, x4); // x1 have the modified RPSCR reg
-                addr = geted(dyn, addr, ninst, nextop, &wback, x2, &fixedaddress, &unscaled, 0xfff<<2, 3, rex, NULL, 0, 0);
-                s0 = fpu_get_scratch(dyn, ninst);
-                if(cpuext.frintts) {
-                    FRINT32XD(s0, v1);
-                    FCVTZSwD(x5, s0);
-                    STW(x5, wback, fixedaddress);
-                } else {
-                    MRS_fpsr(x5);
-                    BFCw(x5, FPSR_IOC, 1);   // reset IOC bit
-                    BFCw(x5, FPSR_QC, 1);   // reset QC bit
-                    MSR_fpsr(x5);
-                    FRINTXD(s0, v1);
-                    VFCVTZSd(s0, s0);
-                    SQXTN_S_D(s0, s0);
-                    VST32(s0, wback, fixedaddress);
-                    MRS_fpsr(x5);   // get back FPSR to check the IOC bit
-                    TBNZ_MARK2(x5, FPSR_IOC);
-                    TBNZ_MARK2(x5, FPSR_QC);
-                    B_MARK3_nocond;
-                    MARK2;
-                    MOV32w(x5, 0x80000000);
-                    STW(x5, wback, fixedaddress);
-                    MARK3;
-                }
-                x87_restoreround(dyn, ninst, u8);
-                break;
             case 3:
-                INST_NAME("FISTP Ed, ST0");
+                INST_NAME(((nextop >> 3) & 1) ? "FISTP Ed, ST0" : "FIST Ed, ST0");
                 v1 = x87_get_st(dyn, ninst, x1, x2, 0, NEON_CACHE_ST_D);
-                u8 = x87_setround(dyn, ninst, x1, x2, x4); // x1 have the modified RPSCR reg
+                if (BOX64ENV(sse_flushto0)) {
+                    u8 = x87_setround(dyn, ninst, x1, x2, x4);
+                }
                 addr = geted(dyn, addr, ninst, nextop, &wback, x2, &fixedaddress, &unscaled, 0xfff<<2, 3, rex, NULL, 0, 0);
-                s0 = fpu_get_scratch(dyn, ninst);
-                if(cpuext.frintts) {
-                    FRINT32XD(s0, v1);
+                if (cpuext.frintts) {
+                    s0 = fpu_get_scratch(dyn, ninst);
+                    if (BOX64ENV(sse_flushto0)) {
+                        FRINT32XD(s0, v1);
+                    } else {
+                        emit_x87_round_value(dyn, ninst, s0, v1, 0);
+                        FRINT32ZD(s0, s0);
+                    }
                     FCVTZSwD(x5, s0);
                     STW(x5, wback, fixedaddress);
                 } else {
-                    MRS_fpsr(x5);
-                    BFCw(x5, FPSR_IOC, 1);   // reset IOC bit
-                    BFCw(x5, FPSR_QC, 1);   // reset QC bit
-                    MSR_fpsr(x5);
-                    FRINTXD(s0, v1);
-                    VFCVTZSd(s0, s0);
-                    SQXTN_S_D(s0, s0);
+                    s0 = emit_x87_integer_store_value(dyn, ninst, v1, 32, 0, 0);
                     VST32(s0, wback, fixedaddress);
-                    MRS_fpsr(x5);   // get back FPSR to check the IOC bit
-                    TBNZ_MARK2(x5, FPSR_IOC);
-                    TBNZ_MARK2(x5, FPSR_QC);
-                    B_MARK3_nocond;
-                    MARK2;
-                    MOV32w(x5, 0x80000000);
-                    STW(x5, wback, fixedaddress);
-                    MARK3;
                 }
-                x87_restoreround(dyn, ninst, u8);
-                X87_POP_OR_FAIL(dyn, ninst, x3);
+                if (BOX64ENV(sse_flushto0)) {
+                    x87_restoreround(dyn, ninst, u8);
+                }
+                if ((nextop >> 3) & 1) {
+                    X87_POP_OR_FAIL(dyn, ninst, x3);
+                }
                 break;
             case 5:
                 INST_NAME("FLD tbyte");
                 addr = geted(dyn, addr, ninst, nextop, &ed, x1, &fixedaddress, NULL, 0, 0, rex, NULL, 0, 0);
                 if((PK(0)==0xDB && ((PK(1)>>3)&7)==7) || (!rex.is32bits && PK(0)>=0x40 && PK(0)<=0x4f && PK(1)==0xDB && ((PK(2)>>3)&7)==7)) {
                     NOTEST(x5);
-                    // the FLD is immediatly followed by an FSTP
+                    // FLD is immediately followed by an FSTP
                     LDRx_U12(x5, ed, 0);
-                    LDRH_U12(x6, ed, 8);
-                    // no persistant scratch register, so unrool both instruction here...
+                    LDRH_U12(x4, ed, 8);
+                    // no persistent scratch register, so unroll both instructions here...
                     MESSAGE(LOG_DUMP, "\tHack: FSTP tbyte\n");
                     nextop = F8;    // 0xDB or rex
                     if(!rex.is32bits && nextop>=0x40 && nextop<=0x4f) {
@@ -288,7 +242,7 @@ uintptr_t dynarec64_DB(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
                     nextop = F8;    //modrm
                     addr = geted(dyn, addr, ninst, nextop, &ed, x1, &fixedaddress, NULL, 0, 0, rex, NULL, 0, 0);
                     STRx_U12(x5, ed, 0);
-                    STRH_U12(x6, ed, 8);
+                    STRH_U12(x4, ed, 8);
                 } else {
                     if(BOX64ENV(x87_no80bits)) {
                         X87_PUSH_OR_FAIL(v1, dyn, ninst, x1, NEON_CACHE_ST_D);
@@ -321,7 +275,7 @@ uintptr_t dynarec64_DB(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
                         CALL(const_native_fstp, -1);
                         x87_unreflectcount(dyn, ninst, x3, x4);
                     } else {
-                        // Painfully long, straight conversion from the C code, shoud be optimized
+                        // Painfully long, straight conversion from the C code, should be optimized
                         v1 = x87_get_st(dyn, ninst, x1, x2, 0, NEON_CACHE_ST_D);
                         addr = geted(dyn, addr, ninst, nextop, &wback, x2, &fixedaddress, NULL, 0, 0, rex, NULL, 0, 0);
                         FMOVxD(x1, v1);
@@ -330,17 +284,17 @@ uintptr_t dynarec64_DB(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
                         B_MARK(cNE);
                         // Zero
                         LSRx(x3, x1, 63-15);    //x3 = sign+exp
-                        MOVZw(x5, 0);           // x5 = mantisse
+                        MOVZw(x5, 0);           // x5 = mantissa
                         B_MARK3_nocond;
                         MARK;
-                        // get sign, in main ouput x5 for sign+exp
+                        // get sign, in main output x5 for sign+exp
                         ANDx_mask(x5, x1, 1, 1, 0); //0x8000000000000000
                         LSRx(x5, x5, 63-15);    // x5 = sign
                         // get exp
                         LSRx(x3, x1, 52);       // x3 = exp11
                         ANDw_mask(x3, x3, 0, 0b1010);    //0x7ff
                         ANDSx_mask(x1, x1, 1, 0, 0b110011); //0x000fffffffffffffL
-                        LSLx_IMM(x1, x1, 11);   // mantice
+                        LSLx_IMM(x1, x1, 11);   // mantissa
                         CMPSw_U12(x3, 0x7ff);
                         B_MARK2(cNE);
                         // NaN and Infinite
@@ -354,14 +308,24 @@ uintptr_t dynarec64_DB(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
                         // normals
                         ADDw_REG(x3, x3, x4);   // x3 = exp16
                         ORRw_REG(x3, x3, x5);   // x3 = sign | exp
-                        ORRx_mask(x5, x1, 1, 1, 0);    //0x8000000000000000 x5 = mantisse
+                        ORRx_mask(x5, x1, 1, 1, 0);    // 0x8000000000000000, x5 = mantissa
                         B_MARK3_nocond;
                         // denormals
+#ifdef BOX64EC
+                        // no x6 (guest R9) and x2 can be the address: x3 is free here (exp11 == 0), at the cost of the MOV
+                        CLZx(x3, x1);
+                        ADDw_U12(x3, x3, 1);    // "one"
+                        SUBw_REG(x4, x4, x3);   // x4 = exp16
+                        ORRw_REG(x4, x4, x5);   // x4 = sign | exp16
+                        LSLx_REG(x5, x1, x3);   // x5 = mantissa
+                        MOVw_REG(x3, x4);
+#else
                         CLZx(x6, x1);
                         ADDw_U12(x6, x6, 1);    // "one"
                         SUBw_REG(x3, x4, x6);   // x3 = exp16
                         ORRw_REG(x3, x3, x5);   // x3 = sign | exp16
-                        LSLx_REG(x5, x1, x6);   // x5 = mantisse
+                        LSLx_REG(x5, x1, x6);   // x5 = mantissa
+#endif
                         MARK3;
                         STRx_U12(x5, wback, 0);
                         STRH_U12(x3, wback, 8);

@@ -20,13 +20,21 @@ Usage
 
 There are many environment variables to control Box64's behaviour, which will be listed below by category.
 
-There are 2 types of Box64 builds: the Wine WOW64 build (WowBox64) and the regular Linux build. Note that only some of the environment variables are available in WowBox64.
+There are 3 types of Box64 builds: the regular Linux build and two Wine builds, WowBox64 for 32-bit x86 programs (WOW64) and Box64EC for x86_64 programs (ARM64EC). Note that only some of the environment variables are available in the Wine builds.
 
 ### Configuration files
 
 In addition to environment variables, if you're using the regular Linux build, Box64 also looks for 2 places for rcfile by default: the system-wide `/etc/box64.box64rc` and user-specific `~/.box64rc`.
-While in WowBox64, the configuration file is checked at `%USERPROFILE%/.box64rc` only.
-Settings priority follows this order (from highest to lowest): `~/.box64rc` > `/etc/box64.box64rc` > environment variables.
+On Linux, settings priority follows this order (from highest to lowest): `~/.box64rc` > `/etc/box64.box64rc` > environment variables.
+
+WowBox64 and Box64EC, including the native Windows on Arm builds, read only `%USERPROFILE%\\.box64rc` at startup. Name a section after the executable, including `.exe` (for example, `[myapp.exe]`). Settings in a matching section override environment variables. `BOX64_RCFILE` does not change the path for these builds.
+
+To pass a Box64 option to a program on Windows, set the environment variable in PowerShell before launching it:
+
+```powershell
+$env:BOX64_DYNAREC_SAFEFLAGS = '0'
+Start-Process '.\\myapp.exe'
+```
 
 Example configuration:
 
@@ -65,7 +73,8 @@ Shared options can also be defined in a special `[*]` section. Those settings ap
 ----
 
 """,
-        "wine": "Available in WowBox64.",
+        "wine": "Available in WowBox64 and Box64EC.",
+        "box64ec": "Available in Box64EC.",
         "default": "[Default]",
         "top_cat": "Performance",
         "categories": {},
@@ -78,13 +87,21 @@ Shared options can also be defined in a special `[*]` section. Those settings ap
 
 Box64 有许多环境变量可用于控制其行为，下面将按类别列出。
 
-Box64 有两种构建类型：Wine WOW64 构建（WowBox64）和常规 Linux 构建。请注意，只有部分环境变量在 WowBox64 中可用。
+Box64 有三种构建类型：常规 Linux 构建，以及两种 Wine 构建——用于运行 32 位 x86 程序的 WowBox64（WOW64）和用于运行 x86_64 程序的 Box64EC（ARM64EC）。请注意，Wine 构建仅支持部分环境变量。
 
 ### 配置文件
 
-除了环境变量之外，如果你使用的是常规 Linux 构建，Box64 默认还会在两个位置查找 rcfile：系统范围的 `/etc/box64.box64rc` 和用户目录下的 `~/.box64rc`。
-而在 WowBox64 中，配置文件仅在 `%USERPROFILE%/.box64rc` 处检查。
-设置的优先级如下（从高到低）：`~/.box64rc` > `/etc/box64.box64rc` > 环境变量。
+除环境变量外，常规 Linux 构建默认还会查找两个配置文件：系统配置 `/etc/box64.box64rc` 和用户配置 `~/.box64rc`。
+在 Linux 上，设置的优先级从高到低为：`~/.box64rc` > `/etc/box64.box64rc` > 环境变量。
+
+WowBox64 和 Box64EC（包括原生 Windows on Arm 构建）启动时只读取 `%USERPROFILE%\\.box64rc`。配置段以可执行文件名命名，包含 `.exe` 扩展名（例如 `[myapp.exe]`）。匹配的配置段中的设置优先于环境变量。这些构建不支持通过 `BOX64_RCFILE` 更改配置文件路径。
+
+在 Windows 上，可在启动程序前通过 PowerShell 设置相应的环境变量：
+
+```powershell
+$env:BOX64_DYNAREC_SAFEFLAGS = '0'
+Start-Process '.\\myapp.exe'
+```
 
 配置示例：
 
@@ -124,6 +141,7 @@ BOX64_DYNAREC_CALLRET=1
 
 """,
         "wine": "在 WowBox64 中可用。",
+        "box64ec": "在 Box64EC 中可用。",
         "default": "[默认值]",
         "top_cat": "性能",
         "categories": {
@@ -161,7 +179,7 @@ def write_md(data, lang, t_data=None):
                     desc = t_entry.get('description', entry['description'])
                 else:
                     desc = entry['description']
-                wine_note = f" {L['wine']}" if entry['wine'] else ""
+                wine_note = f" {L['box64ec' if entry.get('box64ec_only') else 'wine']}" if entry['wine'] else ""
                 md_file.write(f"### {entry['name']}\n\n{desc}{wine_note}\n\n")
                 for option in entry['options']:
                     if t_data:
@@ -244,7 +262,7 @@ More specific sections override only the options they define themselves.
     )
 
     for entry in data:
-        pod_file.write(f"\n=item B<{entry['name']}> =I<{ '|'.join(option['key'] for option in entry['options']) }>\n\n{entry['description']}{' Available in WowBox64.' if entry['wine'] else ''}\n\n")
+        pod_file.write(f"\n=item B<{entry['name']}> =I<{ '|'.join(option['key'] for option in entry['options']) }>\n\n{entry['description']}{' ' + LANG['en']['box64ec' if entry.get('box64ec_only') else 'wine'] if entry['wine'] else ''}\n\n")
         for option in entry['options']:
             pod_file.write(f" * {option['key']} : {option['description']} {'[Default]' if option['default'] else ''}\n")
         pod_file.write("\n")

@@ -68,6 +68,7 @@ typedef struct elfheader_s {
     }           VerDef;
     int         szVerDef;
     int         e_type;
+    uintptr_t   e_phoff;
     uint32_t    flags;
     uintptr_t   hash;
     uintptr_t   gnu_hash;
@@ -81,6 +82,8 @@ typedef struct elfheader_s {
     uintptr_t   initentry;
     uintptr_t   initarray;
     size_t      initarray_sz;
+    uintptr_t   preinitarray;
+    size_t      preinitarray_sz;
     uintptr_t   finientry;
     uintptr_t   finiarray;
     size_t      finiarray_sz;
@@ -124,10 +127,10 @@ typedef struct elfheader_s {
 
     int64_t     tlsbase;    // the base of the tlsdata in the global tlsdata (always negative)
 
+    int         preinit_done;
     int         init_done;
     int         fini_done;
     int         refcnt;     // ref count for the elf
-    int         malloc_hook_2;  // this elf hook malloc, hacking it
     int         gnuunique;  // set if contains some STB_GNU_UNIQUE binding, preventing dlclose to unload the lib
     int         dynamic_patched;
 
@@ -211,6 +214,45 @@ elfheader_t* ParseElfHeader64(FILE* f, const char* name, int exec);
 
 const char* BindSym(int bind);
 const char* BindSymFriendly(int bind);
+
+#define ELF_VERSYM_HIDDEN 0x8000
+#define ELF_VERSYM_INDEX 0x7fff
+#define ELF_VERSYM_FIRST_VERSION 2
+
+static inline int ElfRelocationVersion(elfheader_t* h, uint32_t symidx, int bind)
+{
+    const uint16_t* versions = h->VerSym ? (const uint16_t*)((uintptr_t)h->VerSym + h->delta) : NULL;
+    int version = versions ? (versions[symidx] & ELF_VERSYM_INDEX) : -1;
+    if (bind != STB_LOCAL && version <= VER_NDX_GLOBAL)
+        return ELF_VERSION_UNVERSIONED_RELOC;
+    return version;
+}
+
+typedef enum {
+    SYMBOL_NO_MATCH,
+    SYMBOL_MATCH,
+    SYMBOL_VERSION_FALLBACK,
+} elf_symbol_match_t;
+
+static inline elf_symbol_match_t MatchUnversionedSymbol(int version, int ver, int local, unsigned int shndx, unsigned int other)
+{
+    unsigned int visibility = ELF64_ST_VISIBILITY(other);
+    if (shndx == SHN_UNDEF)
+        return SYMBOL_NO_MATCH;
+    if ((!local || ver == ELF_VERSION_DEFAULT) && (visibility == STV_HIDDEN || visibility == STV_INTERNAL))
+        return SYMBOL_NO_MATCH;
+    if (version == -1)
+        return SYMBOL_MATCH;
+
+    int index = version & ELF_VERSYM_INDEX;
+    if (index == VER_NDX_LOCAL)
+        return SYMBOL_NO_MATCH;
+    if (ver == ELF_VERSION_UNVERSIONED_RELOC && index == ELF_VERSYM_FIRST_VERSION)
+        return SYMBOL_MATCH;
+    if (version & ELF_VERSYM_HIDDEN)
+        return SYMBOL_NO_MATCH;
+    return (index == VER_NDX_GLOBAL) ? SYMBOL_MATCH : SYMBOL_VERSION_FALLBACK;
+}
 
 uint16_t GetSymbolVersionFlag(elfheader_t* h, int index);
 

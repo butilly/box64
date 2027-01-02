@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#define _GNU_SOURCE         /* See feature_test_macros(7) */
 #include <stdlib.h>
 #include <stdio.h>
 #include <stddef.h>
@@ -40,6 +39,7 @@
 #include <sys/uio.h>
 #include <grp.h>
 #include <sys/sysinfo.h>
+#include <float.h>
 #include <sys/time.h>
 #include <regex.h>
 #include <sys/prctl.h>
@@ -49,6 +49,8 @@
 #endif
 #include <sys/wait.h>
 #include <sched.h>
+#include <dirent.h>
+#include <malloc.h>
 
 #include "wrappedlibs.h"
 
@@ -77,6 +79,10 @@
 #include "box32_inputevent.h"
 #include "syscall_user_dispatch.h"
 #include "cpumask.h"
+#include "libc_malloc.h"
+#include "libc_ctype.h"
+#include "libc_glob.h"
+#include "custommem.h"
 
 // need to undef all read / read64 stuffs!
 #undef pread
@@ -149,12 +155,12 @@ EXPORT int my32___getpagesize(x64emu_t* emu) __attribute__((alias("my32_getpages
 
 typedef int32_t (*iFiiV_t)(int32_t, int32_t, ...);
 typedef int32_t (*iFpipp_t)(void*, int32_t, void*, void*);
+typedef int32_t (*iFpi_t)(void*, int32_t);
 #if 0
 typedef int (*iFL_t)(unsigned long);
 typedef void (*vFpp_t)(void*, void*);
 typedef void (*vFpp_t)(void*, void*);
 typedef void (*vFipp_t)(int32_t, void*, void*);
-typedef int32_t (*iFpi_t)(void*, int32_t);
 typedef int32_t (*iFpp_t)(void*, void*);
 typedef int32_t (*iFpL_t)(void*, size_t);
 typedef int32_t (*iFiip_t)(int32_t, int32_t, void*);
@@ -207,7 +213,7 @@ struct i386_stat {
 	uint32_t  __unused5;
 } __attribute__((packed));
 
-static int FillStatFromStat64(int vers, const struct stat64 *st64, void *st32)
+static int FillStatFromStat64(int vers, const struct stat *st64, void *st32)
 {
     struct i386_stat *i386st = (struct i386_stat *)st32;
 
@@ -434,7 +440,7 @@ static void* findgloberrFct(void* fct)
 // filter_dir
 #define GO(A)   \
 static uintptr_t my32_filter_dir_fct_##A = 0;                       \
-static int my32_filter_dir_##A(const struct dirent64* a)            \
+static int my32_filter_dir_##A(const struct dirent* a)            \
 {                                                                   \
     static struct i386_dirent d = {0};                              \
     UnalignDirent_32(a, &d);                                        \
@@ -473,7 +479,7 @@ static void* findcompare_dirFct(void* fct)
 {
     if(!fct) return NULL;
     void* p;
-    if((p = GetNativeFnc((uintptr_t)fct))) { if(p==my32_alphasort64) return alphasort64; else return p; }
+    if((p = GetNativeFnc((uintptr_t)fct))) { if(p==my32_alphasort64) return alphasort; else return p; }
     #define GO(A) if(my32_compare_dir_fct_##A == (uintptr_t)fct) return my32_compare_dir_##A;
     SUPER()
     #undef GO
@@ -486,7 +492,7 @@ static void* findcompare_dirFct(void* fct)
 // filter64
 #define GO(A)   \
 static uintptr_t my32_filter64_fct_##A = 0;                                 \
-static int my32_filter64_##A(const struct dirent64* a)                      \
+static int my32_filter64_##A(const struct dirent* a)                      \
 {                                                                           \
     return (int)RunFunctionFmt(my32_filter64_fct_##A, "p", a);  \
 }
@@ -509,7 +515,7 @@ static void* findfilter64Fct(void* fct)
 // compare64
 #define GO(A)   \
 static uintptr_t my32_compare64_fct_##A = 0;                                        \
-static int my32_compare64_##A(const struct dirent64* a, const struct dirent64* b)   \
+static int my32_compare64_##A(const struct dirent* a, const struct dirent* b)   \
 {                                                                                   \
     return (int)RunFunctionFmt(my32_compare64_fct_##A, "pp", a, b);                 \
 }
@@ -519,7 +525,7 @@ static void* findcompare64Fct(void* fct)
 {
     if(!fct) return NULL;
     void* p;
-    if((p = GetNativeFnc((uintptr_t)fct))) { if(p==my32_alphasort64) return alphasort64; else return p; }
+    if((p = GetNativeFnc((uintptr_t)fct))) { if(p==my32_alphasort64) return alphasort; else return p; }
     #define GO(A) if(my32_compare64_fct_##A == (uintptr_t)fct) return my32_compare64_##A;
     SUPER()
     #undef GO
@@ -598,9 +604,9 @@ EXPORT int my32_fstatvfs(x64emu_t* emu, int fd, void* r)
 
 EXPORT int my32_fstatat(x64emu_t* emu, int fd, void* name, void* buff, int flags)
 {
-    struct stat64 s = {0};
-    struct stat64* p = buff?&s:NULL;
-    int ret = fstatat64(fd, name, p, flags);
+    struct stat s = {0};
+    struct stat* p = buff?&s:NULL;
+    int ret = fstatat(fd, name, p, flags);
     if(buff)
         FillStatFromStat64(3, &s, buff);
     return ret;
@@ -608,19 +614,29 @@ EXPORT int my32_fstatat(x64emu_t* emu, int fd, void* name, void* buff, int flags
 
 EXPORT int my32_fstatat64(x64emu_t* emu, int fd, void* name, void* buff, int flags)
 {
-    struct stat64 s = {0};
-    struct stat64* p = buff?&s:NULL;
-    int ret = fstatat64(fd, name, p, flags);
+    struct stat s = {0};
+    struct stat* p = buff?&s:NULL;
+    int ret = fstatat(fd, name, p, flags);
     if(buff)
         UnalignStat64_32(&s, buff);
     return ret;
 }
 
+EXPORT int my32___fstatat64_time64(x64emu_t* emu, int fd, void* name, void* buff, int flags)
+{
+    struct stat s = {0};
+    struct stat* p = buff?&s:NULL;
+    int ret = fstatat(fd, name, p, flags);
+    if(buff)
+        UnalignStat64_32_t64(&s, buff);
+    return ret;
+}
+
 EXPORT int my32___stat64_time64(x64emu_t* emu, void* f, void* r)
 {
-    struct stat64 s = {0};
-    struct stat64* p = r?&s:NULL;
-    int ret = stat64(f, p);
+    struct stat s = {0};
+    struct stat* p = r?&s:NULL;
+    int ret = stat(f, p);
     if(r)
         UnalignStat64_32_t64(&s, r);
     return ret;
@@ -628,9 +644,9 @@ EXPORT int my32___stat64_time64(x64emu_t* emu, void* f, void* r)
 
 EXPORT int my32___lstat64_time64(x64emu_t* emu, void* f, void* r)
 {
-    struct stat64 s = {0};
-    struct stat64* p = r?&s:NULL;
-    int ret = lstat64(f, p);
+    struct stat s = {0};
+    struct stat* p = r?&s:NULL;
+    int ret = lstat(f, p);
     if(r)
         UnalignStat64_32_t64(&s, r);
     return ret;
@@ -638,9 +654,9 @@ EXPORT int my32___lstat64_time64(x64emu_t* emu, void* f, void* r)
 
 EXPORT int my32___fstat64_time64(x64emu_t* emu, int fd, void* r)
 {
-    struct stat64 s = {0};
-    struct stat64* p = r?&s:NULL;
-    int ret = fstat64(fd, p);
+    struct stat s = {0};
+    struct stat* p = r?&s:NULL;
+    int ret = fstat(fd, p);
     if(r)
         UnalignStat64_32_t64(&s, r);
     return ret;
@@ -1230,32 +1246,32 @@ EXPORT void my32__ITM_deregisterTMCloneTable(x64emu_t* emu, void* p) {}
 
 EXPORT int my32_stat(char* path, void* buf)
 {
-    struct stat64 st;
-    int r = stat64(path, &st);
+    struct stat st;
+    int r = stat(path, &st);
     FillStatFromStat64(3, &st, buf);
     return r;
 }
 
 EXPORT int my32_fstat(int fd, void* buf)
 {
-    struct stat64 st;
-    int r = fstat64(fd, &st);
+    struct stat st;
+    int r = fstat(fd, &st);
     FillStatFromStat64(3, &st, buf);
     return r;
 }
 
 EXPORT int my32_lstat(char* path, void* buf)
 {
-    struct stat64 st;
-    int r = lstat64(path, &st);
+    struct stat st;
+    int r = lstat(path, &st);
     FillStatFromStat64(3, &st, buf);
     return r;
 }
 
 EXPORT int my32___fxstat(x64emu_t *emu, int vers, int fd, void* buf)
 {
-    struct stat64 st;
-    int r = fstat64(fd, &st);
+    struct stat st;
+    int r = fstat(fd, &st);
     if (r) return r;
     r = FillStatFromStat64(vers, &st, buf);
     return r;
@@ -1263,8 +1279,8 @@ EXPORT int my32___fxstat(x64emu_t *emu, int vers, int fd, void* buf)
 
 EXPORT int my32___fxstat64(x64emu_t *emu, int vers, int fd, void* buf)
 {
-    struct stat64 st;
-    int r = fstat64(fd, &st);
+    struct stat st;
+    int r = fstat(fd, &st);
     //int r = syscall(__NR_stat64, fd, &st);
     UnalignStat64_32(&st, buf);
     return r;
@@ -1293,30 +1309,30 @@ EXPORT int my32_statx(x64emu_t* emu, int dirfd, void* path, int flags, uint32_t 
 
 EXPORT int my32_stat64(void* path, void* buf)
 {
-    struct stat64 st;
-    int r = stat64(path, &st);
+    struct stat st;
+    int r = stat(path, &st);
     UnalignStat64_32(&st, buf);
     return r;
 }
 EXPORT int my32_lstat64(void* path, void* buf)
 {
-    struct stat64 st;
-    int r = lstat64(path, &st);
+    struct stat st;
+    int r = lstat(path, &st);
     UnalignStat64_32(&st, buf);
     return r;
 }
 EXPORT int my32_fstat64(int fd, void* buf)
 {
-    struct stat64 st;
-    int r = fstat64(fd, &st);
+    struct stat st;
+    int r = fstat(fd, &st);
     UnalignStat64_32(&st, buf);
     return r;
 }
 
 EXPORT int my32___xstat(x64emu_t* emu, int v, void* path, void* buf)
 {
-    struct stat64 st;
-    int r = stat64((const char*)path, &st);
+    struct stat st;
+    int r = stat((const char*)path, &st);
     if (r) return r;
     r = FillStatFromStat64(v, &st, buf);
     return r;
@@ -1324,16 +1340,16 @@ EXPORT int my32___xstat(x64emu_t* emu, int v, void* path, void* buf)
 
 EXPORT int my32___xstat64(x64emu_t* emu, int v, void* path, void* buf)
 {
-    struct stat64 st;
-    int r = stat64((const char*)path, &st);
+    struct stat st;
+    int r = stat((const char*)path, &st);
     UnalignStat64_32(&st, buf);
     return r;
 }
 
 EXPORT int my32___lxstat(x64emu_t* emu, int v, void* name, void* buf)
 {
-    struct stat64 st;
-    int r = lstat64((const char*)name, &st);
+    struct stat st;
+    int r = lstat((const char*)name, &st);
     if (r) return r;
     r = FillStatFromStat64(v, &st, buf);
     return r;
@@ -1341,16 +1357,16 @@ EXPORT int my32___lxstat(x64emu_t* emu, int v, void* name, void* buf)
 
 EXPORT int my32___lxstat64(x64emu_t* emu, int v, void* name, void* buf)
 {
-    struct stat64 st;
-    int r = lstat64((const char*)name, &st);
+    struct stat st;
+    int r = lstat((const char*)name, &st);
     UnalignStat64_32(&st, buf);
     return r;
 }
 #if 0
 EXPORT int my32___fxstatat(x64emu_t* emu, int v, int d, void* path, void* buf, int flags)
 {
-    struct  stat64 st;
-    int r = fstatat64(d, path, &st, flags);
+    struct  stat st;
+    int r = fstatat(d, path, &st, flags);
     if (r) return r;
     r = FillStatFromStat64(v, &st, buf);
     return r;
@@ -1358,15 +1374,15 @@ EXPORT int my32___fxstatat(x64emu_t* emu, int v, int d, void* path, void* buf, i
 #endif
 EXPORT int my32___fxstatat64(x64emu_t* emu, int v, int d, void* path, void* buf, int flags)
 {
-    struct  stat64 st;
-    int r = fstatat64(d, path, &st, flags);
+    struct  stat st;
+    int r = fstatat(d, path, &st, flags);
     UnalignStat64_32(&st, buf);
     return r;
 }
 #if 0
 EXPORT int my32__IO_file_stat(x64emu_t* emu, void* f, void* buf)
 {
-    struct stat64 st;
+    struct stat st;
     libc_my32_t *my = (libc_my32_t *)emu->context->libclib->priv.w.p2;
     int r = my->_IO_file_stat(f, &st);
     UnalignStat64(&st, buf);
@@ -1375,30 +1391,30 @@ EXPORT int my32__IO_file_stat(x64emu_t* emu, void* f, void* buf)
 #endif
 EXPORT int my32_fstatfs(int fd, void* buf)
 {
-    struct statfs64 st;
-    int r = fstatfs64(fd, &st);
+    struct statfs st;
+    int r = fstatfs(fd, &st);
     UnalignStatFS_32(&st, buf);
     return r;
 }
 EXPORT int my32_fstatfs64(int fd, void* buf)
 {
-    struct statfs64 st;
-    int r = fstatfs64(fd, &st);
+    struct statfs st;
+    int r = fstatfs(fd, &st);
     UnalignStatFS64_32(&st, buf);
     return r;
 }
 
 EXPORT int my32_statfs(const char* path, void* buf)
 {
-    struct statfs64 st;
-    int r = statfs64(path, &st);
+    struct statfs st;
+    int r = statfs(path, &st);
     UnalignStatFS_32(&st, buf);
     return r;
 }
 EXPORT int my32_statfs64(const char* path, void* buf)
 {
-    struct statfs64 st;
-    int r = statfs64(path, &st);
+    struct statfs st;
+    int r = statfs(path, &st);
     UnalignStatFS64_32(&st, buf);
     return r;
 }
@@ -1456,9 +1472,10 @@ typedef struct compare_r_s {
     int       r;
 } compare_r_t;
 
-static int my32_compare_r_cb(void* a, void* b, compare_r_t* arg)
+static int my32_compare_r_cb(const void* a, const void* b, void* userdata)
 {
-    return (int)RunFunctionWithEmu(arg->emu, 0, arg->f, 2+arg->r, a, b, arg->data);
+    compare_r_t* arg = userdata;
+    return (int)RunFunctionWithEmu(arg->emu, 0, arg->f, 2+arg->r, (void*)a, (void*)b, arg->data);
 }
 
 #ifndef ANDROID
@@ -1466,13 +1483,13 @@ EXPORT void my32_qsort(x64emu_t* emu, void* base, size_t nmemb, size_t size, voi
 {
     compare_r_t args;
     args.emu = emu; args.f = (uintptr_t)fnc; args.r = 0; args.data = NULL;
-    qsort_r(base, nmemb, size, (__compar_d_fn_t)my32_compare_r_cb, &args);
+    qsort_r(base, nmemb, size, my32_compare_r_cb, &args);
 }
 EXPORT void my32_qsort_r(x64emu_t* emu, void* base, size_t nmemb, size_t size, void* fnc, void* data)
 {
     compare_r_t args;
     args.emu = emu; args.f = (uintptr_t)fnc; args.r = 1; args.data = data;
-    qsort_r(base, nmemb, size, (__compar_d_fn_t)my32_compare_r_cb, &args);
+    qsort_r(base, nmemb, size, my32_compare_r_cb, &args);
 }
 #endif
 
@@ -1497,7 +1514,7 @@ EXPORT void* my32_fts_open(x64emu_t* emu, void* path, int options, void* c)
 
 EXPORT void* my32_readdir(x64emu_t* emu, void* dirp)
 {
-    struct dirent64 *dp64 = readdir64((DIR *)dirp);
+    struct dirent *dp64 = readdir((DIR *)dirp);
     if (!dp64) return NULL;
     static struct i386_dirent dp32 = {0};
     uint32_t ino32 = dp64->d_ino ^ (dp64->d_ino >> 32);
@@ -1513,7 +1530,7 @@ EXPORT void* my32_readdir(x64emu_t* emu, void* dirp)
 
 EXPORT int32_t my32_readdir_r(x64emu_t* emu, void* dirp, void* entry, void** result)
 {
-    struct dirent64 d64, *dp64;
+    struct dirent d64, *dp64;
     if (BOX64ENV(fix_64bit_inodes) && (sizeof(d64.d_name) > 1))
     {
         static iFppp_t f = NULL;
@@ -1524,7 +1541,7 @@ EXPORT int32_t my32_readdir_r(x64emu_t* emu, void* dirp, void* entry, void** res
                 *result = NULL;
                 return 0;
             }
-            f = (iFppp_t)dlsym(lib->priv.w.lib, "readdir64_r");
+            f = (iFppp_t)dlsym(lib->priv.w.lib, "readdir_r");
         }
 
         int r = f(dirp, &d64, &dp64);
@@ -1535,7 +1552,7 @@ EXPORT int32_t my32_readdir_r(x64emu_t* emu, void* dirp, void* entry, void** res
         }
 
         struct i386_dirent *dp32 = (struct i386_dirent *)entry;
-        int namelen = dp64->d_reclen - offsetof(struct dirent64, d_name);
+        int namelen = dp64->d_reclen - offsetof(struct dirent, d_name);
         if (namelen > sizeof(dp32->d_name))
         {
             *result = NULL;
@@ -1678,35 +1695,61 @@ EXPORT ssize_t my32_read(int fd, void* buf, size_t count)
 
 EXPORT int my32_mkstemps64(x64emu_t* emu, char* template, int suffixlen)
 {
-#if 0
-	// No iFpi_t. Redundant until further notice.
-	library_t* lib = my_lib;
-    if(!lib) return 0;
-    void* f = dlsym(lib->priv.w.lib, "mkstemps64");
-    if(f)
-        return ((iFpi_t)f)(template, suffixlen);
-#endif
-    // implement own version...
-    // TODO: check size of template, and if really XXXXXX is there
-    char* fname = strdup(template);
-    do {
-        strcpy(fname, template);
-        char num[8];
-        sprintf(num, "%06d", rand()%999999);
-        memcpy(fname+strlen(fname)-suffixlen-6, num, 6);
-    } while(!FileExist(fname, -1));
-    int ret = open64(fname, O_EXCL);
-    free(fname);
-    return ret;
+    (void)emu;
+    library_t* lib = my_lib;
+    void* f = lib ? dlsym(lib->w.lib, "mkstemps64") : NULL;
+    if(!f && lib) f = dlsym(lib->w.lib, "mkstemps");
+    if(!f) {
+        errno = ENOSYS;
+        return -1;
+    }
+    return ((iFpi_t)f)(template, suffixlen);
 }
 
 EXPORT int32_t my32_ftw(x64emu_t* emu, void* pathname, void* B, int32_t nopenfd)
 {
-    return ftw64(pathname, findftwFct(B), nopenfd);
+    return ftw(pathname, findftwFct(B), nopenfd);
 }
 EXPORT int32_t my32_nftw(x64emu_t* emu, void* pathname, void* B, int32_t nopenfd, int32_t flags)
 {
-    return nftw64(pathname, findnftwFct(B), nopenfd, flags);
+    return nftw(pathname, findnftwFct(B), nopenfd, flags);
+}
+
+// i386 __float128 is the host long double on aarch64, riscv64 and loongarch64
+EXPORT void* my32_strtof128(x64emu_t* emu, void* p, void* s, char** endp)
+{
+#if LDBL_MANT_DIG == 113
+    long double v = strtold(s, endp);
+#else
+    _Float128 v = strtof128(s, endp);
+#endif
+    memcpy(p, &v, 16);
+    return p;
+}
+
+EXPORT void* my32_strtof128_l(x64emu_t* emu, void* p, void* s, char** endp, locale_t loc)
+{
+#if LDBL_MANT_DIG == 113
+    long double v = strtold_l(s, endp, loc);
+#else
+    _Float128 v = strtof128_l(s, endp, loc);
+#endif
+    memcpy(p, &v, 16);
+    return p;
+}
+
+EXPORT int my32_strfromf128(x64emu_t* emu, void* s, uint32_t n, void* fmt, uint32_t pad, uint32_t v0, uint32_t v1, uint32_t v2, uint32_t v3)
+{
+    uint32_t v[4] = { v0, v1, v2, v3 };
+#if LDBL_MANT_DIG == 113
+    long double f;
+    memcpy(&f, v, 16);
+    return strfroml(s, n, fmt, f);
+#else
+    _Float128 f;
+    memcpy(&f, v, 16);
+    return strfromf128(s, n, fmt, f);
+#endif
 }
 
 EXPORT void* my32_ldiv(x64emu_t* emu, void* p, int32_t num, int32_t den)
@@ -1747,12 +1790,12 @@ typedef struct my_glob_32_s
     ulong_t gl_offs;
     int     gl_flags;
     ptr_t   gl_closedir;    //void (*gl_closedir) (void *);
-    ptr_t   gl_readir;      //struct dirent *(*gl_readdir) (void *);
+    ptr_t   gl_readdir;     //struct dirent *(*gl_readdir) (void *);
     ptr_t   gl_opendir;     //void *(*gl_opendir) (const char *);
     ptr_t   gl_lstat;       //int (*gl_lstat) (const char *__restrict, struct stat *__restrict);
     ptr_t   gl_stat;        //int (*gl_stat) (const char *__restrict, struct stat *__restrict);
 } my_glob_32_t;
-// glob64 is identical, except function are 64bits versions
+// glob is identical, except function are 64bits versions
 
 static void convert_glob_to_32(void* d, void* s, int is64)
 {
@@ -1764,8 +1807,13 @@ static void convert_glob_to_32(void* d, void* s, int is64)
     dst->gl_pathc = to_ulong(src->gl_pathc);
     dst->gl_pathv = to_ptrv(src->gl_pathv);
     dst->gl_offs = to_ulong(src->gl_offs);
-    dst->gl_flags = src->gl_flags;
+    dst->gl_flags = src->GLOB_T_GL_FLAGS;
     // TODO: functions pointers
+    // dst->gl_closedir = to_ptrv(src->GLOB_T_GL_CLOSEDIR);
+    // dst->gl_readdir = to_ptrv(src->GLOB_T_GL_READDIR);
+    // dst->gl_opendir = to_ptrv(src->GLOB_T_GL_OPENDIR);
+    // dst->gl_lstat = to_ptrv(src->GLOB_T_GL_LSTAT);
+    // dst->gl_stat = to_ptrv(src->GLOB_T_GL_STAT);
 }
 static void convert_glob_to_64(void* d, void* s, int is64)
 {
@@ -1775,62 +1823,67 @@ static void convert_glob_to_64(void* d, void* s, int is64)
     dst->gl_pathc = from_ulong(src->gl_pathc);
     dst->gl_pathv = from_ptrv(src->gl_pathv);
     dst->gl_offs = from_ulong(src->gl_offs);
-    dst->gl_flags = src->gl_flags;
+    dst->GLOB_T_GL_FLAGS = src->gl_flags;
     for(ulong_t i=dst->gl_pathc; i--;)
         dst->gl_pathv[i] = from_ptrv(((ptr_t*)dst->gl_pathv)[i]);
     // TODO: functions pointers
+    // dst->GLOB_T_GL_CLOSEDIR = from_ptrv(src->gl_closedir);
+    // dst->GLOB_T_GL_READDIR = from_ptrv(src->gl_readdir);
+    // dst->GLOB_T_GL_OPENDIR = from_ptrv(src->gl_opendir);
+    // dst->GLOB_T_GL_LSTAT = from_ptrv(src->gl_lstat);
+    // dst->GLOB_T_GL_STAT = from_ptrv(src->gl_stat);
 }
 
 EXPORT int32_t my32_glob(x64emu_t *emu, void* pat, int32_t flags, void* errfnc, void* pglob)
 {
-    glob64_t glob_l = {0};
+    glob_t glob_l = {0};
     if(flags & GLOB_ALTDIRFUNC) printf_log(LOG_NONE, "Error: using unsupport GLOB_ALTDIRFUNC in glob\n");
     if(flags&(1<<5))    // GLOB_APPEND is used, so convert also before
         convert_glob_to_64(&glob_l, pglob, 0);
-    int ret = glob64(pat, flags, findgloberrFct(errfnc), &glob_l);
+    int ret = glob(pat, flags, findgloberrFct(errfnc), &glob_l);
     convert_glob_to_32(pglob, &glob_l, 0);
     return ret;
 }
 EXPORT void my32_globfree(x64emu_t* emu, void* pglob)
 {
-    glob64_t glob_l = {0};
+    glob_t glob_l = {0};
     convert_glob_to_64(&glob_l, pglob, 0);
-    globfree64(&glob_l);
+    globfree(&glob_l);
 }
 #ifndef ANDROID
 EXPORT int32_t my32_glob64(x64emu_t *emu, void* pat, int32_t flags, void* errfnc, void* pglob)
 {
-    glob64_t glob_l = {0};
+    glob_t glob_l = {0};
     if(flags & GLOB_ALTDIRFUNC) printf_log(LOG_NONE, "Error: using unsupport GLOB_ALTDIRFUNC in glob64\n");
     if(flags&(1<<5))    // GLOB_APPEND is used, so convert also before
         convert_glob_to_64(&glob_l, pglob, 1);
-    int ret = glob64(pat, flags, findgloberrFct(errfnc), &glob_l);
+    int ret = glob(pat, flags, findgloberrFct(errfnc), &glob_l);
     convert_glob_to_32(pglob, &glob_l, 1);
     return ret;
 }
 EXPORT void my32_globfree64(x64emu_t* emu, void* pglob)
 {
-    glob64_t glob_l = {0};
+    glob_t glob_l = {0};
     convert_glob_to_64(&glob_l, pglob, 1);
-    globfree64(&glob_l);
+    globfree(&glob_l);
 }
 #endif
 EXPORT int my32_scandir(x64emu_t *emu, void* dir, ptr_t* namelist, void* sel, void* comp)
 {
-    struct dirent64** list = NULL;
-    int ret = scandir64(dir, &list, findfilter_dirFct(sel), findcompare_dirFct(comp));
+    struct dirent** list = NULL;
+    int ret = scandir(dir, &list, findfilter_dirFct(sel), findcompare_dirFct(comp));
     *namelist = to_ptrv(list);
     if (ret>0) {
         // adjust the array of dirent... inplace adjust of listname and inplace of dirent too
         for(int i=0; i<ret; ++i) {
-            struct dirent64* dp64 = list[i];
+            struct dirent* dp64 = list[i];
             struct i386_dirent *dp32 = (struct i386_dirent*)dp64;
             // inplace shrink dirent
             uint32_t ino32 = dp64->d_ino ^ (dp64->d_ino >> 32);
             int32_t off32 = dp64->d_off;
             dp32->d_ino = ino32;
             dp32->d_off = off32;
-            dp32->d_reclen = dp64->d_reclen-(offsetof(struct dirent64, d_name)-offsetof(struct i386_dirent, d_name));
+            dp32->d_reclen = dp64->d_reclen-(offsetof(struct dirent, d_name)-offsetof(struct i386_dirent, d_name));
             dp32->d_type = dp64->d_type;
             memmove(dp32->d_name, dp64->d_name, dp32->d_reclen-offsetof(struct i386_dirent, d_name));
             // inplace shrink pointer to
@@ -1841,8 +1894,8 @@ EXPORT int my32_scandir(x64emu_t *emu, void* dir, ptr_t* namelist, void* sel, vo
 }
 EXPORT int my32_scandir64(x64emu_t *emu, void* dir, ptr_t* namelist, void* sel, void* comp)
 {
-    struct dirent64** list;
-    int ret = scandir64(dir, &list, findfilter64Fct(sel), findcompare64Fct(comp));
+    struct dirent** list;
+    int ret = scandir(dir, &list, findfilter64Fct(sel), findcompare64Fct(comp));
     if(ret>=0)
         *namelist = to_ptrv(list);
     if (ret>0) {
@@ -1898,12 +1951,12 @@ EXPORT long my32_readv(x64emu_t* emu, int fd, struct i386_iovec* iov, int niov)
 
 EXPORT int my32_ftw64(x64emu_t* emu, void* filename, void* func, int descriptors)
 {
-    return ftw64(filename, findftw64Fct(func), descriptors);
+    return ftw(filename, findftw64Fct(func), descriptors);
 }
 
 EXPORT int32_t my32_nftw64(x64emu_t* emu, void* pathname, void* B, int32_t nopenfd, int32_t flags)
 {
-    return nftw64(pathname, findnftw64Fct(B), nopenfd, flags);
+    return nftw(pathname, findnftw64Fct(B), nopenfd, flags);
 }
 
 EXPORT ptr_t my32_environ = 0; //char**
@@ -2193,17 +2246,17 @@ void convert_file_action_to_32(void* d, void* s)
 {
     posix_spawn_file_actions_32_t* dst = d;
     posix_spawn_file_actions_t* src = s;
-    dst->__allocated = src->__allocated;
-    dst->__used = src->__used;
-    dst->__actions = to_ptrv(src->__actions);
+    dst->__allocated = src->POSIX_SPAWN_FILE_ACTIONS_T__ALLOCATED;
+    dst->__used = src->POSIX_SPAWN_FILE_ACTIONS_T__USED;
+    dst->__actions = to_ptrv(src->POSIX_SPAWN_FILE_ACTIONS_T__ACTIONS);
 }
 void convert_file_action_to_64(void* d, void* s)
 {
     posix_spawn_file_actions_t* dst = d;
     posix_spawn_file_actions_32_t* src = s;
-    dst->__actions = from_ptrv(src->__actions);
-    dst->__used = src->__used;
-    dst->__allocated = src->__allocated;
+    dst->POSIX_SPAWN_FILE_ACTIONS_T__ACTIONS = from_ptrv(src->__actions);
+    dst->POSIX_SPAWN_FILE_ACTIONS_T__USED = src->__used;
+    dst->POSIX_SPAWN_FILE_ACTIONS_T__ALLOCATED = src->__allocated;
 }
 
 EXPORT int my32_posix_spawn_file_actions_init(x64emu_t* emu, posix_spawn_file_actions_32_t* action)
@@ -2361,17 +2414,22 @@ EXPORT int32_t my32___cxa_thread_atexit_impl(x64emu_t* emu, void* dtor, void* ob
 extern void __chk_fail();
 EXPORT unsigned long int my32___fdelt_chk (unsigned long int d)
 {
-  if (d >= FD_SETSIZE)
+  if (d >= FD_SETSIZE) {
+#ifdef HAVE___CHK_FAIL
     __chk_fail ();
+#else
+    abort ();
+#endif
+  }
 
-  return d / __NFDBITS;
+  return d / 32;  // i386 fd_set is made of 32-bit longs, not the host's __NFDBITS
 }
 #endif
 
 EXPORT int my32_getrlimit(x64emu_t* emu, int what, uint32_t* pr)
 {
-    struct rlimit64 l = {0};
-    int ret = getrlimit64(what, &l);
+    struct rlimit l = {0};
+    int ret = getrlimit(what, &l);
     if(pr) {
         pr[0] = (l.rlim_cur<0x100000000LL)?l.rlim_cur:0xffffffff;
         pr[1] = (l.rlim_max<0x100000000LL)?l.rlim_max:0xffffffff;
@@ -2380,10 +2438,10 @@ EXPORT int my32_getrlimit(x64emu_t* emu, int what, uint32_t* pr)
 }
 EXPORT int my32_setrlimit(x64emu_t* emu, int what, uint32_t* pr)
 {
-    struct rlimit64 l = {0};
+    struct rlimit l = {0};
     l.rlim_cur = (pr[0]!=0xffffffff)?pr[0]:0xffffffffffffffffLL;
     l.rlim_max = (pr[1]!=0xffffffff)?pr[1]:0xffffffffffffffffLL;
-    return setrlimit64(what, &l);
+    return setrlimit(what, &l);
 }
 
 EXPORT void* my32___localtime64(x64emu_t* emu, void* t)
@@ -2499,27 +2557,21 @@ EXPORT int my32_utimensat(int dirfd, void* name, void* times, int flags)
     return utimensat(dirfd, name, times ? times_l : NULL, flags);
 }
 
-#ifndef ANDROID
-struct mallinfo {
-    int arena;
-    int ordblks;
-    int smblks;
-    int hblks;
-    int hblkhd;
-    int usmblks;
-    int fsmblks;
-    int uordblks;
-    int fordblks;
-    int keepcost;
-};
-#endif
-
+typedef struct mallinfo (*mallinfo_fnc)(void);
 EXPORT void* my32_mallinfo(x86emu_t* emu, void* p)
 {
-    (void)emu;
-    static struct mallinfo(*p_mallinfo)() = NULL;
-    if(!p_mallinfo) p_mallinfo = dlsym(NULL, "mallinfo");
-    *((struct mallinfo*)p) = p_mallinfo();
+#ifdef HAVE_MALLINFO
+    static mallinfo_fnc f = NULL;
+    static int inited = 0;
+    if(!inited) {
+        inited = 1;
+        f = (mallinfo_fnc)dlsym(my_lib->w.lib, "mallinfo");
+    }
+    if(f)
+        *(struct mallinfo*)p=f();
+    else
+#endif
+        memset(p, 0, sizeof(struct mallinfo));
     return p;
 }
 
@@ -2660,6 +2712,23 @@ EXPORT int32_t my32___poll_chk(void* a, uint32_t b, int c, size_t l)
     return poll(a, b, c);   // no check...
 }
 
+struct i386_timespec {
+    int64_t tv_sec;
+    int64_t tv_nsec;
+};
+
+EXPORT int my32___ppoll64(x64emu_t* emu, struct pollfd* fds, unsigned long nfds, const struct i386_timespec* i386ts, void* sigmask)
+{
+    if(i386ts) {
+        struct timespec ts;
+        ts.tv_sec = (time_t)i386ts->tv_sec;
+        ts.tv_nsec = (long)i386ts->tv_nsec;
+        return ppoll(fds, (nfds_t)nfds, &ts, (const sigset_t*)sigmask);
+    }
+    else
+        return ppoll(fds, (nfds_t)nfds, NULL, (const sigset_t*)sigmask);
+}
+
 EXPORT int32_t my32_fcntl64(x64emu_t* emu, int32_t a, int32_t b, uint32_t d1, uint32_t d2, uint32_t d3, uint32_t d4, uint32_t d5, uint32_t d6)
 {
     // Implemented starting glibc 2.14+
@@ -2788,13 +2857,13 @@ EXPORT int my32_getopt_long_only(int argc, char* const argv[], const char* optst
 
 EXPORT int my32_alphasort64(x64emu_t* emu, ptr_t* d1_, ptr_t* d2_)
 {
-    const struct dirent64* d1 = NULL;
-    const struct dirent64* d2 = NULL;
-    if(d1_) d1 = (struct dirent64*)from_ptrv(*d1_);
-    if(d2_) d2 = (struct dirent64*)from_ptrv(*d2_);
-    const struct dirent64** e1 = d1_?(&d1):NULL;
-    const struct dirent64** e2 = d2_?(&d2):NULL;
-    return alphasort64(e1, e2);
+    const struct dirent* d1 = NULL;
+    const struct dirent* d2 = NULL;
+    if(d1_) d1 = (struct dirent*)from_ptrv(*d1_);
+    if(d2_) d2 = (struct dirent*)from_ptrv(*d2_);
+    const struct dirent** e1 = d1_?(&d1):NULL;
+    const struct dirent** e2 = d2_?(&d2):NULL;
+    return alphasort(e1, e2);
 }
 
 #ifndef ANDROID
@@ -3117,7 +3186,7 @@ EXPORT int my32_readlinkat(x64emu_t* emu, int fd, void* path, void* buf, size_t 
     if(isProcSelf(path, "exe")) {
         strncpy(buf, emu->context->fullpath, bufsize);
         size_t l = strlen(emu->context->fullpath);
-        return (l>bufsize)?bufsize:(l+1);
+        return (l>bufsize)?bufsize:l;
     }
     return readlinkat(fd, path, buf, bufsize);
 }
@@ -3149,6 +3218,8 @@ void* my_mmap64(x64emu_t* emu, void *addr, size_t length, int prot, int flags, i
 void* my_mremap(x64emu_t* emu, void* old_addr, size_t old_size, size_t new_size, int flags, void* new_addr);
 int my_munmap(x64emu_t* emu, void* addr, size_t length);
 int my_mprotect(x64emu_t* emu, void *addr, size_t len, int prot);
+int my_madvise(x64emu_t* emu, void* addr, size_t length, int advice);
+int my_posix_madvise(x64emu_t* emu, void* addr, size_t length, int advice);
 
 EXPORT void* my32_mmap64(x64emu_t* emu, void *addr, size_t length, int prot, int flags, int fd, int64_t offset)
 {
@@ -3173,6 +3244,30 @@ EXPORT void* my32_mmap(x64emu_t* emu, void *addr, size_t length, int prot, int f
 
 EXPORT void* my32_mremap(x64emu_t* emu, void* old_addr, size_t old_size, size_t new_size, int flags, void* new_addr)
 {
+#if defined(MREMAP_MAYMOVE) && defined(MREMAP_FIXED)
+    if((flags & MREMAP_MAYMOVE) && !(flags & MREMAP_FIXED) && new_size) {
+        int must_move = !old_size;
+#ifdef MREMAP_DONTUNMAP
+        if(flags & MREMAP_DONTUNMAP) must_move = 1;
+#endif
+        if(!must_move) {
+            void* ret = my_mremap(emu, old_addr, old_size, new_size, flags & ~MREMAP_MAYMOVE, NULL);
+            if(ret != MAP_FAILED || errno != ENOMEM)
+                return ret;
+        }
+        if(new_size > UINTPTR_MAX - box64_pagesize) {
+            errno = ENOMEM;
+            return MAP_FAILED;
+        }
+        size_t aligned_size = (new_size + box64_pagesize - 1) & ~(box64_pagesize - 1);
+        void* dst = find32bitBlock(aligned_size);
+        if(!dst || ((uintptr_t)dst > 0xffffffff) || ((uintptr_t)dst + new_size > 0xffffffff)) {
+            errno = ENOMEM;
+            return MAP_FAILED;
+        }
+        return my_mremap(emu, old_addr, old_size, new_size, flags | MREMAP_FIXED, dst);
+    }
+#endif
     return my_mremap(emu, old_addr, old_size, new_size, flags, new_addr);
 }
 
@@ -3202,7 +3297,7 @@ static ssize_t my32_cookie_write(void *p, const char *buf, size_t size)
     my32_cookie_t* cookie = (my32_cookie_t*)p;
     return (ssize_t)RunFunction(my_context, cookie->w, 3, cookie->cookie, buf, size);
 }
-static int my32_cookie_seek(void *p, off64_t *offset, int whence)
+static int my32_cookie_seek(void *p, off_t *offset, int whence)
 {
     my32_cookie_t* cookie = (my32_cookie_t*)p;
     return RunFunction(my_context, cookie->s, 3, cookie->cookie, offset, whence);
@@ -3327,6 +3422,19 @@ EXPORT int my32_futimens(x64emu_t* emu, int fd, uint32_t* times)
     return futimens(fd, times ? tm : NULL);
 }
 
+EXPORT int my32___futimens64(x64emu_t* emu, int fd, int64_t* times)
+{
+    // the 32-bit timespec64 tv_nsec is 32 bits followed by padding the caller may leave uninitialized
+    struct timespec tm[2];
+    if (times) {
+        tm[0].tv_sec = times[0];
+        tm[0].tv_nsec = (int32_t)times[1];
+        tm[1].tv_sec = times[2];
+        tm[1].tv_nsec = (int32_t)times[3];
+    }
+    return futimens(fd, times ? tm : NULL);
+}
+
 EXPORT long my32_strtol(const char* s, char** endp, int base)
 {
     long ret = strtol(s, endp, base);
@@ -3432,25 +3540,28 @@ EXPORT int my32_sysinfo(struct sysinfo_32* p)
     return ret;
 }
 
+ssize_t my_process_vm_writev(x64emu_t* emu, pid_t pid, struct iovec* local_iov, unsigned long liovcnt,
+    struct iovec* remote_iov, unsigned long riovcnt, unsigned long flags);
+
 EXPORT ssize_t my32_process_vm_readv(x64emu_t* emu, int pid, struct i386_iovec* local_iovec, size_t liovect, struct i386_iovec* remote_iovec, size_t riovect, unsigned long flags)
 {
     struct iovec local_iovec_l[liovect];
-    struct iovec remove_iovec_l[riovect];
+    struct iovec remote_iovec_l[riovect];
     for (size_t i=0; i<liovect; ++i)
         AlignIOV_32(local_iovec_l+i, local_iovec+i);
     for (size_t i=0; i<riovect; ++i)
-        AlignIOV_32(remove_iovec_l+i, remote_iovec+i);
-    return process_vm_readv(pid, local_iovec_l, liovect, remove_iovec_l, riovect, flags);
+        AlignIOV_32(remote_iovec_l+i, remote_iovec+i);
+    return process_vm_readv(pid, local_iovec_l, liovect, remote_iovec_l, riovect, flags);
 }
 EXPORT ssize_t my32_process_vm_writev(x64emu_t* emu, int pid, struct i386_iovec* local_iovec, size_t liovect, struct i386_iovec* remote_iovec, size_t riovect, unsigned long flags)
 {
     struct iovec local_iovec_l[liovect];
-    struct iovec remove_iovec_l[riovect];
+    struct iovec remote_iovec_l[riovect];
     for (size_t i=0; i<liovect; ++i)
         AlignIOV_32(local_iovec_l+i, local_iovec+i);
     for (size_t i=0; i<riovect; ++i)
-        AlignIOV_32(remove_iovec_l+i, remote_iovec+i);
-    return process_vm_writev(pid, local_iovec_l, liovect, remove_iovec_l, riovect, flags);
+        AlignIOV_32(remote_iovec_l+i, remote_iovec+i);
+    return my_process_vm_writev(emu, pid, local_iovec_l, liovect, remote_iovec_l, riovect, flags);
 }
 
 EXPORT int my32_regcomp(x64emu_t* emu, void* p, const char* r, int flags)
@@ -3515,13 +3626,13 @@ EXPORT int my32_shmdt(x64emu_t* emu, void* addr)
 
 EXPORT int my32_sched_getaffinity(x64emu_t* emu, pid_t pid, size_t sz, cpu_set_t* mask)
 {
-    if(!BOX64ENV(skipcpu))
+    if(!BOX64ENV(skipcpu) && !BOX64ENV(maxcpu))
         return sched_getaffinity(pid, sz, mask);
     uint8_t mask_[sz];
     int ret = sched_getaffinity(pid, sz, (cpu_set_t*)mask_);
     if(ret>=0) {
         cpumask_shiftright(mask_, sz, BOX64ENV(skipcpu));
-        cpumask_maxcpu(mask, sz, BOX64ENV(maxcpu));
+        cpumask_maxcpu(mask_, sz, BOX64ENV(maxcpu));
         memcpy(mask, mask_, sz);
     }
     return ret;
@@ -3529,19 +3640,23 @@ EXPORT int my32_sched_getaffinity(x64emu_t* emu, pid_t pid, size_t sz, cpu_set_t
 EXPORT int my32_sched_getcpu(x64emu_t* emu)
 {
     int ret = sched_getcpu();
-    if(ret>=0 && BOX64ENV(skipcpu)) {
-        ret -= BOX64ENV(skipcpu);
-        if(ret<0) ret = 0;
+    if(ret>=0) {
+        if(BOX64ENV(skipcpu)) {
+            ret -= BOX64ENV(skipcpu);
+            if(ret<0) ret = 0;
+        }
+        if(BOX64ENV(maxcpu) && ret>=(int)BOX64ENV(maxcpu))
+            ret %= (int)BOX64ENV(maxcpu);
     }
     return ret;
 }
 EXPORT int my32_sched_setaffinity(x64emu_t* emu, pid_t pid, size_t sz, cpu_set_t* mask)
 {
-    if(!BOX64ENV(skipcpu))
+    if(!BOX64ENV(skipcpu) && !BOX64ENV(maxcpu))
         return sched_setaffinity(pid, sz, mask);
     uint8_t mask_[sz];
     memcpy(mask_, mask, sz);
-    cpumask_maxcpu(mask, sz, BOX64ENV(maxcpu));
+    cpumask_maxcpu(mask_, sz, BOX64ENV(maxcpu));
     cpumask_shiftleft(mask_, sz, BOX64ENV(skipcpu));
     return sched_setaffinity(pid, sz, (cpu_set_t*)mask_);
 }
@@ -3662,58 +3777,50 @@ EXPORT int my32_waitid(x64emu_t* emu, uint32_t idtype, uint32_t id, void* siginf
     return ret;
 }
 
+int my_prctl(x64emu_t* emu, int option, unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5);
+int my_pidfd_open(x64emu_t* emu, int pid, unsigned int flags);
+int my_pidfd_send_signal(x64emu_t* emu, int pidfd, int sig, siginfo_t* info, unsigned int flags);
+int my_pidfd_getfd(x64emu_t* emu, int pidfd, int targetfd, unsigned int flags);
+
+EXPORT int my32_pidfd_send_signal(x64emu_t* emu, int pidfd, int sig, void* info, unsigned int flags)
+{
+    siginfo_t hinfo;
+    siginfo_t* hptr = NULL;
+    if(info) {
+        const uint8_t* src = (const uint8_t*)info;
+        memset(&hinfo, 0, sizeof(hinfo));
+        memcpy(&hinfo.si_signo, src + 0, sizeof(int));
+        memcpy(&hinfo.si_errno, src + 4, sizeof(int));
+        memcpy(&hinfo.si_code,  src + 8, sizeof(int));
+        if(hinfo.si_code == SI_QUEUE || hinfo.si_code == SI_TKILL || hinfo.si_code == SI_USER) {
+            int32_t pid32 = 0;
+            uint32_t uid32 = 0;
+            uint32_t val32 = 0;
+            memcpy(&pid32, src + 12, sizeof(pid32));
+            memcpy(&uid32, src + 16, sizeof(uid32));
+            memcpy(&val32, src + 20, sizeof(val32));
+            hinfo.si_pid = pid32;
+            hinfo.si_uid = uid32;
+            hinfo.si_value.sival_int = (int)val32;
+        } else {
+            size_t avail = 128 - 12;
+            size_t dst_off = offsetof(siginfo_t, SIGINFO_S_SIFIELDS);
+            size_t dst_sz = sizeof(siginfo_t) - dst_off;
+            memcpy((uint8_t*)&hinfo + dst_off, src + 12, avail < dst_sz ? avail : dst_sz);
+        }
+        hptr = &hinfo;
+    }
+    return my_pidfd_send_signal(emu, pidfd, sig, hptr, flags);
+}
+
 EXPORT int my32___prctl_time64(x64emu_t* emu, int option, unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5)
 {
-    if(option==PR_SET_NAME) {
-        printf_log(LOG_DEBUG, "set process name to \"%s\"\n", (char*)arg2);
-        ApplyEnvFileEntry((char*)arg2);
-        size_t l = strlen((char*)arg2);
-        if(l>4 && !strcasecmp((char*)arg2+l-4, ".exe")) {
-            printf_log(LOG_DEBUG, "hacking orig command line to \"%s\"\n", (char*)arg2);
-            strcpy(my_context->orig_argv[0], (char*)arg2);
-        }
-    }
-    if(option==PR_SET_SECCOMP) {
-        printf_log(LOG_DEBUG, "Ignoring prctl(PR_SET_SECCOMP, ...)\n");
-        return 0;
-    }
-    if (option == PR_SET_SYSCALL_USER_DISPATCH) {
-        long ret = my_syscall_user_dispatch_prctl(emu, arg2, arg3, arg4, (void*)arg5);
-        if(ret < 0) {
-            errno = -ret;
-            return -1;
-        }
-        return 0;
-    }
-    return prctl(option, arg2, arg3, arg4, arg5);
+    return my_prctl(emu, option, arg2, arg3, arg4, arg5);
 }
 
 EXPORT int my32_prctl(x64emu_t* emu, int option, unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5)
 {
-    // PR_GET_TID_ADDRESS has int** as arg2
-    // is there a call that have a time arg?
-    if(option==PR_SET_NAME) {
-        printf_log(LOG_DEBUG, "set process name to \"%s\"\n", (char*)arg2);
-        ApplyEnvFileEntry((char*)arg2);
-        size_t l = strlen((char*)arg2);
-        if(l>4 && !strcasecmp((char*)arg2+l-4, ".exe")) {
-            printf_log(LOG_DEBUG, "hacking orig command line to \"%s\"\n", (char*)arg2);
-            strcpy(my_context->orig_argv[0], (char*)arg2);
-        }
-    }
-    if(option==PR_SET_SECCOMP) {
-        printf_log(LOG_INFO, "ignoring prctl(PR_SET_SECCOMP, ...)\n");
-        return 0;
-    }
-    if (option == PR_SET_SYSCALL_USER_DISPATCH) {
-        long ret = my_syscall_user_dispatch_prctl(emu, arg2, arg3, arg4, (void*)arg5);
-        if(ret < 0) {
-            errno = -ret;
-            return -1;
-        }
-        return 0;
-    }
-    return prctl(option, arg2, arg3, arg4, arg5);
+    return my_prctl(emu, option, arg2, arg3, arg4, arg5);
 }
 
 int32_t my_open(x64emu_t* emu, void* pathname, int32_t flags, uint32_t mode);
@@ -3757,6 +3864,26 @@ EXPORT void* my32___sched_cpualloc(x64emu_t* emu, uint32_t count)
 EXPORT void my32___sched_cpufree(x64emu_t* emu, void* p)
 {
     box32_free(p);
+}
+
+EXPORT int my32_renameat2(x64emu_t* emu, int olddirfd, const char* oldpath, int newdirfd, const char* newpath, unsigned int flags)
+{
+    int ret = -1;
+    if(!flags)
+        ret = renameat(olddirfd, oldpath, newdirfd, newpath);
+    else
+    #ifdef __NR_renameat2
+    {
+        ret = syscall(__NR_renameat2, olddirfd, oldpath, newdirfd, newpath, flags);
+        if(ret<0) {
+            errno = -ret;
+            ret = -1;
+        }
+    }
+    #else
+    errno = ENOSYS;
+    #endif
+    return ret;
 }
 
 #undef HAS_MY

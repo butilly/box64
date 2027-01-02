@@ -52,6 +52,8 @@ void Box64EC_RaiseGuestException(EXCEPTION_RECORD* rec)
 
     context_flags = area->ContextAmd64->ContextFlags;
     area->ContextAmd64->ContextFlags = CONTEXT_FULL;
+    if (rec->ExceptionCode == STATUS_SINGLE_STEP || (emu->dr[7] & 0xff))
+        area->ContextAmd64->ContextFlags |= CONTEXT_DEBUG_REGISTERS;
     if ((context_flags & CONTEXT_XSTATE) == CONTEXT_XSTATE)
         area->ContextAmd64->ContextFlags |= CONTEXT_XSTATE;
     emu_to_context(emu, area->ContextAmd64);
@@ -59,6 +61,10 @@ void Box64EC_RaiseGuestException(EXCEPTION_RECORD* rec)
     t->guest_exception_address = (uintptr_t)rec->ExceptionAddress;
     t->guest_exception_rip = (uintptr_t)R_RIP;
     t->guest_exception_rsp = (uintptr_t)R_RSP;
+    if (rec->ExceptionCode == STATUS_SINGLE_STEP && ACCESS_FLAG(F_RF)) {
+        t->breakpoint_resume_rip = R_RIP;
+        t->breakpoint_resume_rsp = R_RSP;
+    }
     InterlockedExchange(&t->guest_exception_pending, 1);
 
     was_in_simulation = area->InSimulation;
@@ -92,6 +98,7 @@ static int raise_emulation_syscall_kiuser(x64emu_t* emu, int advance_rip)
 
     memset(&args, 0, sizeof(args));
     emu_to_arm64_ec_packed(emu, &args.Context);
+    Box64EC_ApplyLiveMxcsr(emu);
     __asm__ __volatile__("mrs %0, fpcr" : "=r"(fpcr));
     __asm__ __volatile__("mrs %0, fpsr" : "=r"(fpsr));
     args.Context.Fpcr = fpcr;
@@ -125,6 +132,21 @@ void Box64EC_EmulateSyscall(void* opaque)
     x64emu_t* emu = opaque;
     EXCEPTION_RECORD rec;
 
+    #ifdef WOA
+    // HACK: WoA's generic syscall thunk ALWAYS copies 208 bytes starting at RSP+0x28 (return address + Windows x64 shadow space).
+    // This can cause stack corruption if the stack is too close to the StackBase.
+    // Use our existing dispatcher to handle the syscall safely.
+    const NT_TIB* tib = (const NT_TIB*)NtCurrentTeb();
+    if (emu && (uintptr_t)tib->StackBase - R_RSP < 0xF8 /* 208 bytes + 0x28 */ &&
+        (R_RIP & 0xfff /* page offset */) && *(const uint8_t*)R_RIP == 0xC3 /* RET */) {
+        uintptr_t target = Box64EC_GetSyscallEntry(R_EAX);
+        if (target && Box64EC_IsEcCode(target)) {
+            R_RCX = R_R10;
+            Box64EC_RequestExitToNative(emu, target);
+            return;
+        }
+    }
+    #endif
     raise_emulation_syscall_kiuser(emu, 0);
     memset(&rec, 0, sizeof(rec));
     rec.ExceptionCode = (NTSTATUS)0x40000039;

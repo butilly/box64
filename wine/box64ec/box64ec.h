@@ -29,19 +29,35 @@ typedef struct _CHPE_V2_CPU_AREA_INFO {
 extern unsigned int va_bits;
 #define BOX64EC_VA_BITS va_bits
 extern uint64_t Box64EC_EcCodeBitmapLimit;
+extern LONG Box64EC_DynamicCodeBlocked;
+
+static inline int Box64EC_IsDynamicCodeBlocked(void)
+{
+    return __atomic_load_n(&Box64EC_DynamicCodeBlocked, __ATOMIC_RELAXED) != 0;
+}
 
 typedef struct {
     uint64_t sp;
     uint64_t pc;
 } Box64EC_EntryFrame;
 
+#define BOX64EC_JIT_SUSPEND_OPCODE 0xec53  // UDF #0xec53 in JIT code, reached when the suspend doorbell is set
+
 struct x64emu_s;
+/* How a native target can be called from the dynarec, see Box64EC_TryFastForward */
+enum {
+    BOX64EC_FAST_FORWARD_REJECT,
+    BOX64EC_FAST_FORWARD_ACCEPT,
+    BOX64EC_FAST_FORWARD_NATIVE_EXIT
+};
+int Box64EC_TryFastForward(struct x64emu_s* emu, uintptr_t addr);
 void Box64EC_EnterX64(uint64_t rip);
 void Box64EC_BeginSimulation(void) __attribute__((noreturn));
 void Box64EC_FinishBeginSimulation(ARM64EC_NT_CONTEXT* context,
                                   uintptr_t target, uintptr_t native_sp)
     __attribute__((noreturn));
 int Box64EC_IsEcCode(uintptr_t address);
+int Box64EC_IsExecutable(uintptr_t address);
 void Box64EC_RequestExitToNative(struct x64emu_s* emu, uintptr_t address);
 uintptr_t Box64EC_TakePendingNativeExit(uintptr_t* native_sp);
 uintptr_t Box64EC_ResolveNoPendingExit(uintptr_t rip);

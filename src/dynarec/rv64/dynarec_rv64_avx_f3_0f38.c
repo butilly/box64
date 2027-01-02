@@ -60,46 +60,97 @@ uintptr_t dynarec64_AVX_F3_0F38(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
         case 0xF5:
             INST_NAME("PEXT Gd, Vd, Ed");
             nextop = F8;
-            GETGD;
+            GETGDd;
             GETVD;
             GETED(0);
-            if (gd == ed || gd == vd) {
+            if (rex.w || !MODREG) {
+                MV(x4, ed);
+            } else {
+                ZEXTW2(x4, ed);
+            }
+            if (gd == vd) {
                 gb1 = gd;
                 gd = x6;
             } else {
                 gb1 = 0;
             }
-            ADDI(gd, xZR, 0);
-            ADDI(x3, xZR, 1);
-            ADDI(x4, xZR, 1);
-            MARK;
-            AND(x5, ed, x4);
-            BEQZ_MARK2(x5);
-            AND(x5, vd, x4);
-            if (cpuext.zicond) {
-                CZERO_EQZ(x5, x3, x5);
-                OR(gd, gd, x5);
+            ADDIxw(x5, x4, 1);
+            if (rex.w) {
+                MV(gd, vd);
             } else {
-                BEQZ_MARK3(x5);
+                ZEXTW2(gd, vd);
+            }
+            BEQZ_MARK2(x5);
+            ADDI(gd, xZR, 0);
+            BEQZ_MARK2(x4);
+            if (cpuext.vector && cpuext.vlen >= 32 && cpuext.zbb) {
+                ADDI(x5, x4, -1);
+                ANDN(x2, x4, x5, x2);
+                AND(x5, x4, x5);
+                AND(x2, x2, vd);
+                SNEZ(gd, x2);
+                BEQZ_MARK2(x5);
+                CPOP(x2, x5);
+                SLTIU(x2, x2, rex.w ? 11 : 8);
+                BNEZ_MARK4(x2);
+
+                rvv_config_t incoming = dyn->rvv;
+                int bit_count = rex.w ? 64 : 32;
+                int grouping = bit_count > cpuext.vlen ? VECTOR_LMUL2 : VECTOR_LMUL1;
+                int selection = vpu_get_scratch(dyn);
+                int source_bits = vpu_get_scratch_lmul(dyn, grouping);
+                int extracted = vpu_get_scratch_lmul(dyn, grouping);
+                rvv_set_config(dyn, ninst, x2, VECTOR_SEW64, VECTOR_LMUL1, 1);
+                VMV_S_X(VMASK, vd);
+                VMV_S_X(selection, x4);
+                rvv_set_config(dyn, ninst, x2, VECTOR_SEW8, grouping, bit_count);
+                VMV_V_I(source_bits, 0);
+                VMERGE_VIM(source_bits, source_bits, 1);
+                VMV_V_I(extracted, 0);
+                VCOMPRESS_VM(extracted, source_bits, selection);
+                VMSNE_VI(VMASK, extracted, 0, VECTOR_UNMASKED);
+                rvv_set_config(dyn, ninst, x2, VECTOR_SEW64, VECTOR_LMUL1, 1);
+                VMV_X_S(gd, VMASK);
+                if (!rex.w) { ZEXTW2(gd, gd); }
+                if (incoming.vl)
+                    rvv_set_config(dyn, ninst, x2, incoming.sew, incoming.lmul, incoming.vl);
+                dyn->rvv = incoming;
+                B_MARK2_nocond;
+                MARK4;
+                MV(x4, x5);
+                ADDI(x3, xZR, 2);
+            } else {
+                ADDI(x3, xZR, 1);
+            }
+            MARK;
+            ADDI(x5, x4, -1);
+            ANDN(x2, x4, x5, x2);
+            AND(x4, x4, x5);
+            AND(x2, vd, x2);
+            if (cpuext.zicond) {
+                CZERO_EQZ(x2, x3, x2);
+                OR(gd, gd, x2);
+            } else if (cpuext.xtheadcondmov) {
+                OR(x5, gd, x3);
+                TH_MVNEZ(gd, x5, x2);
+            } else {
+                BEQZ_MARK3(x2);
                 OR(gd, gd, x3);
             }
             MARK3;
-            SLLIxw(x3, x3, 1);
-            MARK2;
-            SLLIxw(x4, x4, 1);
+            SLLI(x3, x3, 1);
             BNEZ_MARK(x4);
-            if (gb1)
-                MV(gb1, gd);
+            MARK2;
+            if (gb1) MV(gb1, gd);
             break;
 
         case 0xF7:
             INST_NAME("SARX Gd, Ed, Vd");
             nextop = F8;
-            GETGD;
+            GETGDd;
             GETED(0);
-            GETVD;
-            ANDI(x5, vd, rex.w ? 0x3f : 0x1f);
-            SRAxw(gd, ed, x5);
+            vd = TO_NAT(vex.v);
+            SRAxw(gd, ed, vd);
             break;
         default:
             DEFAULT;

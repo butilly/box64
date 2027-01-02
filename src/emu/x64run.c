@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#define _GNU_SOURCE
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +22,7 @@
 #include "alternate.h"
 #include "emit_signals.h"
 #include "mysignal.h"
+#include "hbreak.h"
 #if defined(BOX64EC) && !defined(TEST_INTERPRETER)
 #include "box64ec.h"
 #endif
@@ -109,11 +109,26 @@ x64emurun:
                 emu->flags.no_tf = 0;
             else {
                 R_RIP = addr;
+                markSingleStep(emu);
                 EmitSignal(emu, X64_SIGTRAP, (void*)addr, 1);
                 if(emu->quit) goto fini;
+                addr = R_RIP;
             }
+        } 
+        #ifdef _WIN32
+        if (ACCESS_FLAG(F_RF)) CLEAR_FLAG(F_RF);
+        else if (emu->dr[7] & 0xff)
+        #endif
+        if(isAddressHB_EXE(emu, addr)) {
+            R_RIP = addr;
+            #ifdef _WIN32
+            SET_FLAG(F_RF);
+            #endif
+            EmitSignal(emu, X64_SIGTRAP, (void*)addr, 4);  /* TRAP_HWBKPT */
+            if(emu->quit) goto fini;
+            addr = R_RIP;
         }
-#endif
+        #endif
 
         opcode = F8;
         
@@ -154,6 +169,7 @@ x64emurun:
             rex.offset = GetSegmentBaseEmu(emu, rex.seg);
             #endif
         
+        int update_fip = is32bits && x87_updates_ip(opcode, addr);
         if(rex.isf0) {
             /* LOCK prefix */
             if(rex.is66 && !rex.w) {
@@ -947,8 +963,6 @@ x64emurun:
             if(is32bits) {
                 uint32_t new_addr = (rex.is32bits && rex.is66)?(F16):(F32);
                 uint16_t new_cs = F16;
-                Push32(emu, emu->segs[_CS]);
-                Push32(emu, addr);
                 #ifndef TEST_INTERPRETER
                 if((new_cs&3)!=3) {
                     // R_RIP doesn't advance
@@ -957,6 +971,8 @@ x64emurun:
                     EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0xbad0); // GP if trying to change priv level
                     goto fini;
                 }
+                Push32(emu, emu->segs[_CS]);
+                Push32(emu, addr);
                 emu->segs[_CS] = new_cs;
                 addr = new_addr;
                 if(is32bits!=(emu->segs[_CS]==0x23)) {
@@ -1665,32 +1681,44 @@ x64emurun:
             tmp16u = F16;
             if(rex.is32bits || !rex.w) {
                 addr = Pop32(emu);
-                emu->segs[_CS] = Pop32(emu);    // no check, no use....
+                tmp16u = Pop32(emu);    // no check, no use....
             } else {
                 addr = Pop64(emu);
-                emu->segs[_CS] = Pop64(emu);    // no check, no use....
+                tmp16u = Pop64(emu);    // no check, no use....
             }
             R_RSP += tmp16u;
-            is32bits = (R_CS==0x23);    // checking if CS changed
+            is32bits = (tmp16u==0x23);    // checking if CS changed
             #ifndef TEST_INTERPRETER
             if(is32bits)
                 running32bits = 1;
             #endif
+            if((tmp16u&3)!=3) {
+                R_RSP-=(rex.w?4:8)*2;
+                EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0xbad0); // GP if trying to change priv level
+                goto fini;
+            } else
+                emu->segs[_CS] = tmp16u;
             STEP2;
             break;
         case 0xCB:                      /* FAR RET */
             if(rex.is32bits || !rex.w) {
                 addr = Pop32(emu);
-                emu->segs[_CS] = Pop32(emu);    // no check....
+                tmp16u = Pop32(emu);    // no check....
             } else {
                 addr = Pop64(emu);
-                emu->segs[_CS] = Pop64(emu);    // no check....
+                tmp16u = Pop64(emu);    // no check....
             }
-            is32bits = (R_CS==0x23);    // checking if CS changed
+            is32bits = (tmp16u==0x23);    // checking if CS changed
             #ifndef TEST_INTERPRETER
             if(is32bits)
                 running32bits = 1;
             #endif
+            if((tmp16u&3)!=3) {
+                R_RSP-=(rex.w?4:8)*2;
+                EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0xbad0); // GP if trying to change priv level
+                goto fini;
+            } else
+                emu->segs[_CS] = tmp16u;
             STEP2;
             break;
         case 0xCC:                      /* INT 3 */
@@ -1708,6 +1736,7 @@ x64emurun:
             EmitInterruption(emu, tmp8u, (void*)R_RIP);
             STEP;
             addr = R_RIP;
+            tf = ACCESS_FLAG(F_TF);
             #endif
             #else
             // this is a privilege opcode...
@@ -2211,18 +2240,12 @@ x64emurun:
                     imul8(emu, EB->byte[0]);
                     break;
                 case 6:                 /* DIV Eb */
-                    #ifndef TEST_INTERPRETER
-                    if(!EB->byte[0])
-                        EmitDiv0(emu, (void*)R_RIP, 1);
-                    #endif
                     div8(emu, EB->byte[0]);
+                    CHECK_DIV0(emu);
                     break;
                 case 7:                 /* IDIV Eb */
-                    #ifndef TEST_INTERPRETER
-                    if(!EB->byte[0])
-                        EmitDiv0(emu, (void*)R_RIP, 1);
-                    #endif
                     idiv8(emu, EB->byte[0]);
+                    CHECK_DIV0(emu);
                     break;
             }
             break;
@@ -2250,18 +2273,12 @@ x64emurun:
                         imul64_rax(emu, ED->q[0]);
                         break;
                     case 6:                 /* DIV Ed */
-                        #ifndef TEST_INTERPRETER
-                        if(!ED->q[0])
-                            EmitDiv0(emu, (void*)R_RIP, 1);
-                        #endif
                         div64(emu, ED->q[0]);
+                        CHECK_DIV0(emu);
                         break;
                     case 7:                 /* IDIV Ed */
-                        #ifndef TEST_INTERPRETER
-                        if(!ED->q[0])
-                            EmitDiv0(emu, (void*)R_RIP, 1);
-                        #endif
                         idiv64(emu, ED->q[0]);
+                        CHECK_DIV0(emu);
                         break;
                 }
             } else {
@@ -2294,20 +2311,14 @@ x64emurun:
                         emu->regs[_DX].dword[1] = 0;
                         break;
                     case 6:                 /* DIV Ed */
-                        #ifndef TEST_INTERPRETER
-                        if(!ED->dword[0])
-                            EmitDiv0(emu, (void*)R_RIP, 1);
-                        #endif
                         div32(emu, ED->dword[0]);
+                        CHECK_DIV0(emu);
                         //emu->regs[_AX].dword[1] = 0;  // already put high regs to 0
                         //emu->regs[_DX].dword[1] = 0;
                         break;
                     case 7:                 /* IDIV Ed */
-                        #ifndef TEST_INTERPRETER
-                        if(!ED->dword[0])
-                            EmitDiv0(emu, (void*)R_RIP, 1);
-                        #endif
                         idiv32(emu, ED->dword[0]);
+                        CHECK_DIV0(emu);
                         //emu->regs[_AX].dword[1] = 0;
                         //emu->regs[_DX].dword[1] = 0;
                         break;
@@ -2408,6 +2419,18 @@ x64emurun:
                         EmitSignal(emu, X64_SIGILL, (void*)R_RIP, 0);
                         goto fini;
                     } else {
+                        tmp8u = 0;
+                        if(rex.is32bits || !rex.w) {
+                            if((ED->word[2]&3)!=3)
+                                tmp8u = 1;
+                        } else {
+                            if(((ED+1)->word[0]&3)!=3)
+                                tmp8u = 2;
+                        }
+                        if(tmp8u) {
+                            EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0xbad0); // GP if trying to change priv level
+                            goto fini;
+                        }
                         if(rex.is32bits || !rex.w) {
                             Push32(emu, R_CS);
                             Push32(emu, addr);
@@ -2488,6 +2511,8 @@ x64emurun:
             unimp = 1;
             goto fini;
         }
+        if (update_fip && !unimp)
+            emu->fpu_ip = emu->old_ip;
         R_RIP = addr;
     }
 
@@ -2497,6 +2522,7 @@ fini:
     // check the TRACE flag before going to out, in case it's a step by step scenario
     if(!emu->quit && !emu->fork && ACCESS_FLAG(F_TF)) {
         R_RIP = addr;
+        markSingleStep(emu);
         EmitSignal(emu, X64_SIGTRAP, (void*)addr, 1);
         if(emu->quit) goto fini;
     }

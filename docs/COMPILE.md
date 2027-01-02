@@ -1,11 +1,11 @@
 Compiling/Installing
 ----
 
-If you don't want to compile box64 yourself and prefer to use third-party pre-build version, go to the [end of the document](#pre-built-packages) for alternatives.
+If you don't want to compile box64 yourself and prefer to use a third-party pre-built version, go to the [end of the document](#pre-built-packages) for alternatives.
 
 You can also generate your own package using the [instructions below](https://github.com/ptitSeb/box64/blob/main/docs/COMPILE.md#debian-packaging).
 
-Additional installation steps may be necessary when copying only the box64 executable file without running make install in cross-build environments. See [Cross-Compiling](https://github.com/ptitSeb/box64/blob/main/docs/COMPILE.md#Cross-Compiling)
+Additional installation steps may be necessary when copying only the box64 executable file without running `make install` in cross-build environments. See [Cross-Compiling](#cross-compiling).
 
 ## Per-platform compiling instructions
 
@@ -22,23 +22,96 @@ If it's the first install, you also need:
 ```
 sudo systemctl restart systemd-binfmt
 ```
-- You can use `make -j1`, `make -j2` with less jobs to prevent running out of memory
+- You can use `make -j1` or `make -j2` with fewer jobs to prevent running out of memory.
 - You can also add `-DBAD_SIGNAL=ON` to the cmake command if you are on a Linux Kernel mixed with Android, like on RK3588.
 
 ### Note about Box32
 
-If you want to build Box64 with the Box32 option, you will need to add `-DBOX32=ON` to the cmake command. That will enable 32bits process to be run with Box64.
-If you also want binfmt integration on 32bits binaries, you also need to add `-DBOX32_BINFMT=ON` to the cmake command.
+Box32 is enabled by default, allowing 32-bit processes to be run with Box64. You can disable it by adding `-DBOX32=OFF` to the cmake command. Binfmt integration for 32-bit binaries is also enabled by default. You can disable it by adding `-DBOX32_BINFMT=OFF` to the cmake command.
 
-### Note about WowBox64
+### Box64EC and WOWBox64 for Wine on Linux
 
-An experimantal subproject named WowBox64 has been added as a build option, add `-DWOW64=ON` to the cmake command to enable it.
-It will build alongside the regular Box64, and produce a `wowbox64.dll` file in `build/wowbox64-prefix/src/wowbox64-build/` directory.
-You can also add ̀`-DNOOX64=ON` to not build the main box64 binary to save compilation time if you plan to only use the wowbox64 dll.
+On ARM64 Linux, install the build tools and LLVM-MinGW using the commands below for Debian or your distribution's equivalents. From the Git checkout, configure both Wine modules with:
+
+```bash
+cmake -S . -B build-wine -G Ninja \
+    -DARM64=ON -DARM_DYNAREC=ON -DNOBOX64=ON \
+    -DARM64EC=ON -DWOW64=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-wine --target box64ec wowbox64
+```
+
+`-DWOW64=ON` builds `build-wine/wowbox64-prefix/src/wowbox64-build/wowbox64.dll` for 32-bit x86 programs. `-DARM64EC=ON` builds `build-wine/box64ec-prefix/src/box64ec-build/box64ec.dll` for x64 programs. You can enable and build either target separately. Omit `-DNOBOX64=ON` to build the Linux Box64 executable alongside the DLLs with `cmake --build build-wine`.
+
+### Box64EC and WOWBox64 on Windows on Arm
+
+Use ARM64 Debian under WSL 2 to build the native Windows DLLs. From PowerShell in the Box64 Git checkout, open Debian with `wsl.exe -d Debian`. Run the remaining commands in Debian from the checkout root. `uname -m` should print `aarch64`.
+
+#### Build tools
+
+Install the Linux build tools and download the LLVM-MinGW release. These tools also build the Wine modules on ARM64 Linux.
+
+```bash
+sudo apt-get update
+sudo apt-get install --no-install-recommends ca-certificates cmake curl gcc git libc6-dev ninja-build python3 xz-utils
+
+toolchain_dir="$HOME/.local/box64ec-toolchain"
+toolchain_name=llvm-mingw-20260616-ucrt-ubuntu-22.04-aarch64
+archive="$toolchain_dir/$toolchain_name.tar.xz"
+mkdir -p "$toolchain_dir"
+curl --fail --location --output "$archive" \
+    "https://github.com/mstorsjo/llvm-mingw/releases/download/20260616/$toolchain_name.tar.xz"
+printf '%s  %s\n' e7e5d135d93d3f2a3beaaea633a5b0e66ac75391a53feae654391913dd76102b "$archive" \
+    | sha256sum --check && tar -xJf "$archive" -C "$toolchain_dir"
+export PATH="$toolchain_dir/$toolchain_name/bin:$PATH"
+```
+
+#### Native build
+
+Configure a Release build on the WSL filesystem with `-DWOA=ON`. The option selects Windows loader and runtime integration for the requested DLL targets. `-DNOBOX64=ON` skips the Linux executable, and `-DARM_DYNAREC=ON` enables the ARM dynamic recompiler. Pass the Git directory explicitly so CMake can embed the revision when its build directory is outside the checkout.
+
+```bash
+build_dir=$(mktemp -d "$HOME/box64ec-build.XXXXXXXX")
+cmake -S . -B "$build_dir" -G Ninja \
+    -DARM64=ON -DARM_DYNAREC=ON -DNOBOX64=ON \
+    -DARM64EC=ON -DWOW64=ON -DWOA=ON \
+    -DCMAKE_BUILD_TYPE=Release
+GIT_DIR="$(git rev-parse --absolute-git-dir)" GIT_WORK_TREE="$PWD" \
+    cmake --build "$build_dir" --target box64ec wowbox64 --parallel 1
+```
+
+Copy the DLLs back into the Windows checkout and inspect their PE headers.
+
+```bash
+mkdir -p build-woa/native
+cp "$build_dir/box64ec-prefix/src/box64ec-build/box64ec.dll" build-woa/native/Box64EC.dll
+cp "$build_dir/wowbox64-prefix/src/wowbox64-build/wowbox64.dll" build-woa/native/WOWBox64.dll
+llvm-readobj --file-header build-woa/native/Box64EC.dll build-woa/native/WOWBox64.dll
+```
+
+The PE headers should show `IMAGE_FILE_MACHINE_ARM64EC` for `Box64EC.dll` (x64 emulation) and `IMAGE_FILE_MACHINE_ARM64` for `WOWBox64.dll` (32-bit x86 emulation). The build leaves the DLLs in the checkout for testing. System-wide Prism replacement requires separate validation of the Windows emulator interfaces.
+
+#### Select an emulator on Windows
+
+Use [the PowerShell tool](../tools/switch-windows-emulator.ps1) from the checkout root. Native and emulated PowerShell sessions can both run the tool. Preview the change with `-WhatIf`. Run `Install` or `Restore` in an elevated PowerShell window, then start a fresh guest process.
+
+If the local execution policy blocks the script, use `Set-ExecutionPolicy -Scope Process RemoteSigned` in that PowerShell window.
+
+```powershell
+.\tools\switch-windows-emulator.ps1 Status
+.\tools\switch-windows-emulator.ps1 Install -WhatIf
+.\tools\switch-windows-emulator.ps1 Install
+.\tools\switch-windows-emulator.ps1 Restore
+```
+
+The tool selects Box64EC for x64 applications by default. Add `-Architecture x86` to select WOWBox64 for 32-bit applications. Both switches are experimental and apply system-wide. If a guest application fails to start, use `Restore` with the same architecture. The tool leaves the Box64 DLL in `System32` after restoring Prism. Use `-DllPath` with `Install` if the native DLL is outside `build-woa/native`.
+
+To update a selected DLL, run `Restore`, close guest processes still using that DLL, then run `Install` again with the same architecture.
+
+WOWBox64 needs pure x86 system DLLs. The x86 switch disables hybrid (CHPE) DLLs system-wide for x86 processes via `LoadCHPEBinaries` under `HKLM\SOFTWARE\Microsoft\Wow64\x86\xtajit`. `Restore -Architecture x86` restores the previous setting. Use native ARM64 PowerShell for installation and recovery if x86 applications fail to start.
 
 ### Note about binfmt_misc on Android
 
-[binfmt_misc](https://en.wikipedia.org/wiki/Binfmt_misc) is a capability of the Linux kernel which allows arbitrary executable file formats to be recognized and passed to certain user space applications such as Box64 usually used with systemd but systems like Android can't run/use systemd so you will need to register Box64 manually, this will also work inside a CHRoot.
+[binfmt_misc](https://en.wikipedia.org/wiki/Binfmt_misc) is a capability of the Linux kernel that allows arbitrary executable file formats to be recognized and passed to certain user-space applications such as Box64. It is usually configured with systemd, but systems like Android cannot run systemd, so you will need to register Box64 manually; this will also work inside a chroot.
 ```
 sudo mount -t binfmt_misc none /proc/sys/fs/binfmt_misc
 sudo echo ':box64:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00:\xff\xff\xff\xff\xff\xff\xff\x00\x00\x00\x00\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/usr/local/bin/box64:' | sudo tee /proc/sys/fs/binfmt_misc/register
@@ -202,7 +275,7 @@ On a 64bit OS:
 
 #### for M1
 
-Only test on Asahi with Fedora, using the default "16K page" kernel
+Only tested on Asahi with Fedora, using the default "16K page" kernel.
 
 ```
 -D M1=1 -D CMAKE_BUILD_TYPE=RelWithDebInfo
@@ -242,7 +315,7 @@ On a 64bit OS:
 
 #### for Termux
 
-You must have ARM64 machine to build box64.
+You must have an ARM64 machine to build box64.
 
 ##### in CHRoot/PRoot
 
@@ -252,7 +325,7 @@ You must have ARM64 machine to build box64.
 
 ##### in Termux (Native)
 
-Note: Box64 in native termux is experimental and won't run linux binaries!
+Note: Box64 in native Termux is experimental and won't run Linux binaries!
 
 You also need `libandroid-sysv-semaphore` and `libandroid-spawn` libraries.
 
@@ -299,7 +372,7 @@ You can use `-DSAVE_MEM=ON` to build Box64 with memory-saving optimizations. Thi
 
 #### Build outside of a git repo
 
-Box64 uses git SHA1 to show last commit in version number, use `-DNOGIT=1` option when building outside of a git repo (for example, downloading a release source code zip from github).
+Box64 uses the git SHA1 to show the last commit in the version number; use `-DNOGIT=1` when building outside of a git repo (for example, when downloading a release source code zip from GitHub).
 
 #### Use faster linker
 
@@ -307,7 +380,20 @@ Add `-DWITH_MOLD=1` option when GNU ld is extremely slow. Then run `mold -run ma
 
 #### Build a statically linked box64
 
-You can now build box64 statically linked, with `-DSTATICBUILD` to use inside of a x86_64 chroot. Note that this version of box64 will only have the minimal wrapped libs, such as libc, libm and libpthread. Other libs (like libGL or libvulkan, SDL2, etc...) will use x86_64 versions. A static build is intended to be used in a docker image, or in a headless server. It is highly experimental, but feedback is always welcome.
+You can now build box64 statically linked with `-DSTATICBUILD` to use inside an x86_64 chroot. Note that this version of box64 will only have the minimal wrapped libs, such as libc, libm, and libpthread. Other libs (like libGL, libvulkan, SDL2, etc.) will use x86_64 versions. A static build is intended to be used in a Docker image or on a headless server. It is highly experimental, but feedback is always welcome.
+
+
+#### Build with musl
+
+Building with musl needs additional libraries:
+
+| Library  | Alpine Linux        | Gentoo                        |
+| -------- | ------------------- | ----------------------------- |
+| argp     | `argp-standalone`   | `sys-libs/argp-standalone`    |
+| obstack  | `musl-obstack`      | `sys-libs/obstack-standalone` |
+| fts      | `musl-fts`          | `sys-libs/fts-standalone`     |
+| ucontext | `libucontext`       | `sys-libs/libucontext`        |
+| error    | `musl-legacy-error` | `sys-libs/error-standalone`   |
 
 ----
 
@@ -362,7 +448,7 @@ sudo apt install box64-generic-arm -y
 ## Cross-Compiling
 ----
 ### Set Up the Cross-Compiler
-For example, to compile Box64 for RISC-V on an x86 machine, you can get prebuilt GNU toolchain from the [riscv-gnu-toolchain](https://github.com/riscv-collab/riscv-gnu-toolchain/releases)
+For example, to compile Box64 for RISC-V on an x86 machine, you can get a prebuilt GNU toolchain from [riscv-gnu-toolchain](https://github.com/riscv-collab/riscv-gnu-toolchain/releases).
 
 ### Run CMake with Cross-Compilation Options
 Follow the per-platform compilation instructions to configure the CMake options for your target architecture.
@@ -371,7 +457,7 @@ In particular, you must specify the cross-compiler. For example:
 -DCMAKE_C_COMPILER=riscv64-unknown-linux-gnu-gcc  # Or whichever cross-compiler you use
 ```
 
-Be aware of potential glibc capability errors when choosing a cross-compiler.
+Be aware of potential glibc compatibility errors when choosing a cross-compiler.
 To avoid this, run `ldd --version` on your target machine to check its glibc version.
 
 ### Running tests with QEMU (optional)
@@ -379,7 +465,7 @@ To do a quick check, run:
 ```
 qemu-riscv64 -L path/to/your/riscv64/sysroot box64 --help
 ```
-You can run `dirname $(find -name libc.so.6)` to determine whether sysroot is provided by the prebuilt GNU toolchain or not.
+You can run `dirname $(find -name libc.so.6)` to determine whether a sysroot is provided by the prebuilt GNU toolchain or not.
 
 To run CTest-based tests under QEMU:
 ```

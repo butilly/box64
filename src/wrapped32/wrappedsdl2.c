@@ -3,7 +3,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#define _GNU_SOURCE /* See feature_test_macros(7) */
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include "wrappedlibs.h"
@@ -196,13 +195,13 @@ EXPORT void* my32_2_SDL_GetClosestDisplayMode(int index, void* mode, void* close
     return closest;
 }
 
-EXPORT void* my32_2_SDL_JoystickGetDeviceGUID(void* ret, int index)
+EXPORT void* my32_2_SDL_JoystickGetDeviceGUID(x64emu_t* emu, void* ret, int index)
 {
    *(SDL2_GUID_t*)ret = my->SDL_JoystickGetDeviceGUID(index);
    return ret;
 }
 
-EXPORT void* my32_2_SDL_JoystickGetGUIDFromString(void* ret, void* s)
+EXPORT void* my32_2_SDL_JoystickGetGUIDFromString(x64emu_t* emu, void* ret, void* s)
 {
    *(SDL2_GUID_t*)ret = my->SDL_JoystickGetGUIDFromString(s);
    return ret;

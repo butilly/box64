@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -26,7 +25,7 @@
 #include "gdbjit.h"
 #include "perfmap.h"
 
-// Get a FPU scratch reg
+// Get an FPU scratch reg
 int fpu_get_scratch(dynarec_arm_t* dyn, int ninst)
 {
     if(dyn->n.fpu_scratch >= 8) {
@@ -41,13 +40,13 @@ int fpu_get_scratch(dynarec_arm_t* dyn, int ninst)
         printf_log_prefix(0, LOG_INFO, "(%hhX %hhX %hhX %hhX %hhX %hhX %hhX %hhX)\n", addr[0], addr[1], addr[2], addr[3], addr[4], addr[5], addr[6], addr[7]);
     }
     if(dyn->n.neoncache[ret].t==NEON_CACHE_YMMR || dyn->n.neoncache[ret].t==NEON_CACHE_YMMW) {
-        // should only happens in step 0...
+        // Should only happen in step 0...
         dyn->insts[ninst].purge_ymm |= (1<<dyn->n.neoncache[ret].n); // mark as purged
         dyn->n.neoncache[ret].v = 0; // reset it
     }
     return ret;
 }
-// Get 2 consicutive FPU scratch reg
+// Get 2 consecutive FPU scratch regs
 int fpu_get_double_scratch(dynarec_arm_t* dyn, int ninst)
 {
     if(dyn->n.fpu_scratch >= 7) {
@@ -62,12 +61,12 @@ int fpu_get_double_scratch(dynarec_arm_t* dyn, int ninst)
         printf_log_prefix(0, LOG_INFO, "(%hhX %hhX %hhX %hhX %hhX %hhX %hhX %hhX)\n", addr[0], addr[1], addr[2], addr[3], addr[4], addr[5], addr[6], addr[7]);
     }
     if(dyn->n.neoncache[ret].t==NEON_CACHE_YMMR || dyn->n.neoncache[ret].t==NEON_CACHE_YMMW) {
-        // should only happens in step 0...
+        // Should only happen in step 0...
         dyn->insts[ninst].purge_ymm |= (1<<dyn->n.neoncache[ret].n); // mark as purged
         dyn->n.neoncache[ret].v = 0; // reset it
     }
     if(dyn->n.neoncache[ret+1].t==NEON_CACHE_YMMR || dyn->n.neoncache[ret+1].t==NEON_CACHE_YMMW) {
-        // should only happens in step 0...
+        // Should only happen in step 0...
         dyn->insts[ninst].purge_ymm |= (1<<dyn->n.neoncache[ret+1].n); // mark as purged
         dyn->n.neoncache[ret+1].v = 0; // reset it
     }
@@ -90,7 +89,7 @@ void fpu_reset_scratch(dynarec_arm_t* dyn)
     dyn->n.xmm_scalar = 0;
     dyn->n.xmm_scalar_single = 0;
 }
-// Get a x87 double reg
+// Get an x87 double reg
 int fpu_get_reg_x87(dynarec_arm_t* dyn, int ninst, int t, int n)
 {
     int i=X870;
@@ -101,7 +100,7 @@ int fpu_get_reg_x87(dynarec_arm_t* dyn, int ninst, int t, int n)
         return X870;
     }
     if(dyn->n.neoncache[i].t==NEON_CACHE_YMMR || dyn->n.neoncache[i].t==NEON_CACHE_YMMW) {
-        // should only happens in step 0...
+        // Should only happen in step 0...
         dyn->insts[ninst].purge_ymm |= (1<<dyn->n.neoncache[i].n); // mark as purged
         dyn->n.neoncache[i].v = 0; // reset it
     }
@@ -112,7 +111,7 @@ int fpu_get_reg_x87(dynarec_arm_t* dyn, int ninst, int t, int n)
     dyn->use_x87 = 1;
     return i; // return a Dx
 }
-// Free a FPU double reg
+// Free an FPU double reg
 void fpu_free_reg(dynarec_arm_t* dyn, int reg)
 {
     // TODO: check upper limit?
@@ -142,7 +141,7 @@ int fpu_get_reg_emm(dynarec_arm_t* dyn, int ninst, int emm)
 {
     int ret = EMM0 + emm;
     if(dyn->n.neoncache[ret].t==NEON_CACHE_YMMR || dyn->n.neoncache[ret].t==NEON_CACHE_YMMW) {
-        // should only happens in step 0...
+        // Should only happen in step 0...
         dyn->insts[ninst].purge_ymm |= (1<<dyn->n.neoncache[ret].n); // mark as purged
         dyn->n.neoncache[ret].v = 0; // reset it
     }
@@ -333,7 +332,7 @@ static void neoncache_promote_double_combined(dynarec_arm_t* dyn, int ninst, int
             if(dyn->insts[ninst].x87precision) dyn->need_x87check = 2;
             if(!dyn->insts[ninst].n.barrier)
                 neoncache_promote_double_internal(dyn, ninst-1, maxinst, a-dyn->insts[ninst].n.stack_push);
-            // go forward is combined is not pop'd
+            // Go forward if combined is not popped
             if(a-dyn->insts[ninst].n.stack_pop>=0)
                 if(!((ninst+1<dyn->size) && dyn->insts[ninst+1].n.barrier))
                     neoncache_promote_double_forward(dyn, ninst+1, maxinst, a-dyn->insts[ninst].n.stack_pop);
@@ -343,7 +342,7 @@ static void neoncache_promote_double_combined(dynarec_arm_t* dyn, int ninst, int
 static void neoncache_promote_double_internal(dynarec_arm_t* dyn, int ninst, int maxinst, int a)
 {
     while(ninst>=0) {
-        a+=dyn->insts[ninst].n.stack_pop;    // adjust Stack depth: add pop'd ST (going backward)
+        a+=dyn->insts[ninst].n.stack_pop;    // Adjust stack depth: add popped ST (going backward)
         int i = neoncache_get_st_f_i64(dyn, ninst, a);
         //if(dyn->need_dump) dynarec_log(LOG_NONE, "neoncache_promote_double_internal, ninst=%d, a=%d st=%d:%d, i=%d\n", ninst, a, dyn->insts[ninst].n.stack, dyn->insts[ninst].n.stack_next, i);
         if(i<0) return;
@@ -390,7 +389,7 @@ static void neoncache_promote_double_forward(dynarec_arm_t* dyn, int ninst, int 
             //if(dyn->need_dump) dynarec_log(LOG_NONE, "neoncache_promote_double_forward, ninst=%d combined %d/%d vs %d with st %d\n", ninst, dyn->insts[ninst].n.combined1 ,dyn->insts[ninst].n.combined2, a, dyn->insts[ninst].n.stack);
             neoncache_promote_double_combined(dyn, ninst, maxinst, a);
         }
-        a-=dyn->insts[ninst].n.stack_pop;    // adjust Stack depth: remove pop'd ST (going forward)
+        a-=dyn->insts[ninst].n.stack_pop;    // Adjust stack depth: remove popped ST (going forward)
         if(dyn->insts[ninst].x64.has_next && !dyn->insts[ninst].n.barrier)
             ++ninst;
         else
@@ -467,7 +466,7 @@ int fpuCacheNeedsTransform(dynarec_arm_t* dyn, int ninst) {
     if(i2<0)
         return 1;
     if((dyn->insts[i2].x64.barrier&BARRIER_FLOAT))
-        // if the barrier as already been apply, no transform needed
+        // If the barrier has already been applied, no transform is needed
         return ((dyn->insts[ninst].x64.barrier&BARRIER_FLOAT))?0:(isCacheEmpty(dyn, ninst)?0:1);
     if(!i2) { // just purge
         if(dyn->insts[ninst].n.stack_next)
@@ -487,14 +486,14 @@ int fpuCacheNeedsTransform(dynarec_arm_t* dyn, int ninst) {
             }
         return 0;
     }
-    // Check if ninst can be compatible to i2
+    // Check if ninst is compatible with i2
     if(dyn->insts[ninst].n.stack_next != dyn->insts[i2].n.stack-dyn->insts[i2].n.stack_push) {
         return 1;
     }
     if(dyn->insts[ninst].ymm0_out && (dyn->insts[ninst].ymm0_out&~dyn->insts[i2].ymm0_in&~dyn->insts[i2].n.ymm_unneeded))
         return 1;
     neoncache_t cache_i2 = dyn->insts[i2].n;
-    neoncacheUnwind(&cache_i2);
+    neoncacheUnwind(&cache_i2, dyn->insts[i2].preload_xmmymm);
 
     for(int i=0; i<32; ++i) {
         if(dyn->insts[ninst].n.neoncache[i].v) {       // there is something at ninst for i
@@ -522,7 +521,7 @@ int fpuCacheNeedsTransform(dynarec_arm_t* dyn, int ninst) {
     return 0;
 }
 
-void neoncacheUnwind(neoncache_t* cache)
+void neoncacheUnwind(neoncache_t* cache, uint32_t preload)
 {
     if(cache->swapped) {
         // unswap
@@ -548,8 +547,17 @@ void neoncacheUnwind(neoncache_t* cache)
     if(cache->news) {
         // remove the newly created neoncache
         for(int i=0; i<32; ++i)
-            if(cache->news&(1<<i))
-                cache->neoncache[i].v = 0;
+            if(cache->news&(1<<i)) {
+                int n = -1;
+                if(cache->neoncache[i].v && 
+                  ((cache->neoncache[i].t==NEON_CACHE_XMMR) || (cache->neoncache[i].t==NEON_CACHE_XMMW)))
+                    n = cache->neoncache[i].n;
+                if(cache->neoncache[i].v && 
+                  ((cache->neoncache[i].t==NEON_CACHE_YMMR) || (cache->neoncache[i].t==NEON_CACHE_YMMW)))
+                    n = cache->neoncache[i].n + 16;
+                if(n==-1 || !((preload>>n)&1))  // keep preloaded regs
+                    cache->neoncache[i].v = 0;
+            }
         cache->news = 0;
     }
     if(cache->stack_push) {
@@ -638,7 +646,7 @@ void neoncacheUnwind(neoncache_t* cache)
             }
         cache->xmm_write = cache->xmm_removed = 0;
     }
-        // add back removed YMM
+    // add back removed YMM
     if(cache->ymm_removed) {
         for(int i=0; i<16; ++i)
             if(cache->ymm_removed&(1<<i)) {
@@ -767,8 +775,12 @@ void inst_name_pass3(dynarec_native_t* dyn, int ninst, const char* name, rex_t r
         return;
     }
 
-    static char buf[4096];
-    int length = sprintf(buf, "barrier=%d state=%d/%s(%s->%s)/%c, set=%X/%X, use=%X, need=%X/%X, sm=%d(%d/%d/%d)",
+#ifdef _WIN32
+    static char buf[8192];
+#else
+    static __thread char buf[8192];
+#endif
+    int length = sprintf(buf, "barrier=%d state=%d/%s(%s->%s)/%c, set=%X/%X, use=%X, need=%X/%X, sm=%d(%d/%d/%d)%d",
         dyn->insts[ninst].x64.barrier,
         dyn->insts[ninst].x64.state_flags,
         df_status[dyn->f],
@@ -780,7 +792,11 @@ void inst_name_pass3(dynarec_native_t* dyn, int ninst, const char* name, rex_t r
         dyn->insts[ninst].x64.use_flags,
         dyn->insts[ninst].x64.need_before,
         dyn->insts[ninst].x64.need_after,
-        dyn->smwrite, dyn->insts[ninst].will_write, dyn->insts[ninst].last_write, dyn->insts[ninst].lock);
+        dyn->smwrite, dyn->insts[ninst].will_write, dyn->insts[ninst].last_write, dyn->insts[ninst].lock, 
+        dyn->insts[ninst].x64.strongmem);
+    if(dyn->insts[ninst].use_lrcpc || dyn->insts[ninst].has_lrcpc) {
+        length += sprintf(buf + length, " LRCPC:%d/%d", dyn->insts[ninst].use_lrcpc, dyn->insts[ninst].has_lrcpc);
+    }
     if (dyn->insts[ninst].nat_flags_op) {
         if (dyn->insts[ninst].nat_flags_op == NAT_FLAG_OP_TOUCH && dyn->insts[ninst].before_nat_flags)
             length += sprintf(buf + length, " NF:%d/read:%x", dyn->insts[ninst].nat_flags_op, dyn->insts[ninst].before_nat_flags);
@@ -860,7 +876,7 @@ void inst_name_pass3(dynarec_native_t* dyn, int ninst, const char* name, rex_t r
         length += sprintf(buf + length, " purgeYmm=%04x", dyn->insts[ninst].purge_ymm);
     }
     if (dyn->insts[ninst].preload_xmmymm) {
-        length += sprintf(buf + length, " preload=%x/%d", dyn->insts[ninst].preload_xmmymm, dyn->insts[ninst].preload_from);
+        length += sprintf(buf + length, " preload=%x(%x)/%d", dyn->insts[ninst].preload_xmmymm, dyn->insts[ninst].preloadw_xmmymm, dyn->insts[ninst].preload_from);
     }
     if (dyn->n.stack || dyn->insts[ninst].n.stack_next || dyn->insts[ninst].n.x87stack) {
         length += sprintf(buf + length, " X87:%d/%d(+%d/-%d)%d", dyn->n.stack, dyn->insts[ninst].n.stack_next, dyn->insts[ninst].n.stack_push, dyn->insts[ninst].n.stack_pop, dyn->insts[ninst].n.x87stack);
@@ -877,10 +893,14 @@ void inst_name_pass3(dynarec_native_t* dyn, int ninst, const char* name, rex_t r
             (void*)(dyn->native_start + dyn->insts[ninst].address), dyn->insts[ninst].size / 4, ninst, buf, (dyn->need_dump > 1) ? "\e[m" : "");
     }
     if (BOX64ENV(dynarec_gdbjit)) {
-        static char buf2[512];
+#ifdef _WIN32
+        static char buf2[4096 + 64];
+#else
+        static __thread char buf2[4096 + 64];
+#endif
         if (BOX64ENV(dynarec_gdbjit) > 1) {
-            sprintf(buf2, "; %d: %d opcodes, %s", ninst, dyn->insts[ninst].size / 4, buf);
-            dyn->gdbjit_block = GdbJITBlockAddLine(dyn->gdbjit_block, (dyn->native_start + dyn->insts[ninst].address), buf2);
+            snprintf(buf2, sizeof(buf2), "; %d: %d opcodes, %.*s", ninst, dyn->insts[ninst].size / 4, (int)sizeof(buf2) - 64, buf);
+            GdbJITBlockAddText(dyn->gdbjit_block, buf2);
         }
         zydis_dec_t* dec = rex.is32bits ? my_context->dec32 : my_context->dec;
         const char* inst_name = name;
@@ -1000,13 +1020,13 @@ uint8_t flag2native(uint8_t flags, int vf_is_p)
 }
 static uint8_t getNativeFlagsUsed(dynarec_arm_t* dyn, int start, uint8_t flags, int vf_is_p)
 {
-    // propagate and check wich flags are actually used
+    // Propagate and check which flags are actually used
     uint8_t used_flags = 0;
     int nat_flags_used = 0;
     int ninst = start;
     while(ninst<dyn->size) {
 //printf_log(LOG_INFO, "getNativeFlagsUsed ninst:%d/%d, flags=%x, used_flags=%x(%d), nat_flags_op_before:%x, nat_flags_op:%x, need_after:%x set_nat_flags:%x nat_flags_used:%x(%x)\n", ninst, start, flags, used_flags, nat_flags_used, dyn->insts[ninst].nat_flags_op_before, dyn->insts[ninst].nat_flags_op, flag2native(dyn->insts[ninst].x64.need_after),dyn->insts[ninst].set_nat_flags, dyn->insts[ninst].use_nat_flags, dyn->insts[ninst].use_nat_flags_before);
-        // check if this is an opcode that generate flags but consume flags before
+        // Check if this opcode generates flags while consuming flags beforehand
         if(dyn->insts[ninst].nat_flags_op_before)
             return 0;
         // check if nat flags are used "before"
@@ -1017,7 +1037,7 @@ static uint8_t getNativeFlagsUsed(dynarec_arm_t* dyn, int start, uint8_t flags, 
             nat_flags_used = 1;
             used_flags|=dyn->insts[ninst].use_nat_flags_before&flags;
         }
-        // if the opcode generate flags, return
+        // If the opcode generates flags, return
         if(dyn->insts[ninst].nat_flags_op==NAT_FLAG_OP_TOUCH && (start!=ninst)) {
             if(!nat_flags_used)
                 return 0;
@@ -1045,19 +1065,19 @@ static uint8_t getNativeFlagsUsed(dynarec_arm_t* dyn, int start, uint8_t flags, 
             used_flags  |= dyn->insts[ninst].use_nat_flags&flags;
         }
         if(ninst!=start && dyn->insts[ninst].x64.use_flags) {
-            // some flags not compatible with native, partial use not allowed
+            // Some flags are not compatible with native; partial use is not allowed
             if(flag2native(dyn->insts[ninst].x64.use_flags, vf_is_p)!=dyn->insts[ninst].use_nat_flags)
                 return 0;
-            // check if flags are used, but not the natives ones
+            // Check if flags are used, but not the native ones
             //if(dyn->insts[ninst].use_nat_flags&~used_flags)
             //    return 0;
         }
         // check if flags are generated without native option
         if((start!=ninst) && dyn->insts[ninst].x64.gen_flags && (flag2native(dyn->insts[ninst].x64.gen_flags&dyn->insts[ninst].x64.need_after, vf_is_p)&used_flags)) {
             if(used_flags&~flag2native(dyn->insts[ninst].x64.gen_flags&dyn->insts[ninst].x64.need_after, vf_is_p))
-                return 0;   // partial covert, not supported for now (TODO: this might be fixable)
+                return 0;   // Partial coverage, not supported for now (TODO: this might be fixable)
             else
-                return nat_flags_used?used_flags:0;  // full covert... End of propagation
+                return nat_flags_used?used_flags:0;  // Full coverage... end of propagation
         }
         // check if flags are still needed
         if(!(flag2native(dyn->insts[ninst].x64.need_after, vf_is_p)&flags))
@@ -1070,7 +1090,7 @@ static uint8_t getNativeFlagsUsed(dynarec_arm_t* dyn, int start, uint8_t flags, 
 
         // go next
         if(!dyn->insts[ninst].x64.has_next) {
-            // check if it's a jump to an opcode with only 1 preds, then just follow the jump
+            // Check if it is a jump to an opcode with only 1 predecessor; if so, follow the jump
             int jmp = dyn->insts[ninst].x64.jmp_insts;
             if(dyn->insts[ninst].x64.jmp && (jmp!=-1) && (getNominalPred(dyn, jmp)==ninst))
                 ninst = jmp;
@@ -1088,27 +1108,26 @@ static void propagateNativeFlags(dynarec_arm_t* dyn, int start)
     // those are the flags generated by the opcode and used later on
     int vf_is_p = (dyn->insts[ninst].set_nat_flags&NF_PF_V)?1:0;
     uint8_t flags = dyn->insts[ninst].set_nat_flags&flag2native(dyn->insts[ninst].x64.need_after, vf_is_p);
-    //check if they are actualy used before starting
+    // Check if they are actually used before starting
 //printf_log(LOG_INFO, "propagateNativeFlags called for start=%d, flags=%x, will need:%x\n", start, flags, flag2native(dyn->insts[ninst].x64.need_after));
     if(!flags) return;
-    // also check if some native flags are used but not genereated here
+    // Also check if some native flags are used that are not generated here
     if(flag2native(dyn->insts[ninst].x64.use_flags, vf_is_p)&~flags) return;
     if(flag2native(dyn->insts[ninst].x64.need_after, vf_is_p)&~flags) return;
     uint8_t used_flags = getNativeFlagsUsed(dyn, start, flags, vf_is_p);
 //printf_log(LOG_INFO, " will use:%x, carry:%d, generate inverted carry:%d\n", used_flags, used_flags&NF_CF, dyn->insts[ninst].gen_inverted_carry);
-    if(!used_flags) return; // the flags wont be used, so just cancel
+    if(!used_flags) return; // The flags won't be used, so just cancel
     int nc = dyn->insts[ninst].gen_inverted_carry?0:1;
-    int oldnc = nc;
     int carry = used_flags&NF_CF;
     // propagate
     while(ninst<dyn->size) {
-        // check if this is an opcode that generate flags but consume flags before
+        // Check if this opcode generates flags while consuming flags beforehand
         if((start!=ninst) && dyn->insts[ninst].nat_flags_op==NAT_FLAG_OP_TOUCH) {
             if(dyn->insts[ninst].use_nat_flags_before) {
                 dyn->insts[ninst].before_nat_flags |= used_flags;
                 if(carry) dyn->insts[ninst].normal_carry_before = nc;
             }
-            // if the opcode generate flags, return
+            // If the opcode generates flags, return
             return;
         }
         // check if flags are generated without native option
@@ -1126,7 +1145,7 @@ static void propagateNativeFlags(dynarec_arm_t* dyn, int start)
             return;
         // go next
         if(!dyn->insts[ninst].x64.has_next) {
-            // check if it's a jump to an opcode with only 1 preds, then just follow the jump
+            // Check if it is a jump to an opcode with only 1 predecessor; if so, follow the jump
             int jmp = dyn->insts[ninst].x64.jmp_insts;
             if(dyn->insts[ninst].x64.jmp && (jmp!=-1) && (getNominalPred(dyn, jmp)==ninst))
                 ninst = jmp;
@@ -1136,7 +1155,7 @@ static void propagateNativeFlags(dynarec_arm_t* dyn, int start)
             ++ninst;
         if(ninst<dyn->size) {
             dyn->insts[ninst].nat_flags_in |= used_flags&use_flags;
-            if(carry) dyn->insts[ninst].normal_carry_in = oldnc;
+            if(carry) dyn->insts[ninst].normal_carry_in = nc;
         }
     }
 }
@@ -1171,8 +1190,8 @@ int nativeFlagsNeedsTransform(dynarec_arm_t* dyn, int ninst)
     uint8_t nc_before = dyn->insts[ninst].normal_carry;
     if(dyn->insts[ninst].invert_carry)
         nc_before = 0;
-    uint8_t flags_after = dyn->insts[jmp].need_nat_flags;
-    uint8_t nc_after = dyn->insts[jmp].normal_carry;
+    uint8_t flags_after = dyn->insts[jmp].nat_flags_in;
+    uint8_t nc_after = dyn->insts[jmp].normal_carry_in;
     if(dyn->insts[jmp].nat_flags_op==NAT_FLAG_OP_TOUCH) {
         flags_after = dyn->insts[jmp].before_nat_flags;
         nc_after = dyn->insts[jmp].normal_carry_before;
@@ -1181,7 +1200,7 @@ int nativeFlagsNeedsTransform(dynarec_arm_t* dyn, int ninst)
     flags_x86 &= ~flags_after;
     if((flags_before&NF_CF) && (flags_after&NF_CF) && (nc_before!=nc_after))
         return 1;
-    // all flags_after should be present and none remaining flags_x86
+    // All flags_after should be present with no remaining flags_x86
     if(((flags_before&flags_after)!=flags_after) || (flags_before&flags_x86))
         return 1;
     return 0;
@@ -1190,7 +1209,7 @@ int nativeFlagsNeedsTransform(dynarec_arm_t* dyn, int ninst)
 void fpu_save_and_unwind(dynarec_arm_t* dyn, int ninst, neoncache_t* cache)
 {
     memcpy(cache, &dyn->insts[ninst].n, sizeof(neoncache_t));
-    neoncacheUnwind(&dyn->insts[ninst].n);
+    neoncacheUnwind(&dyn->insts[ninst].n, dyn->insts[ninst].preload_xmmymm);
 }
 void fpu_unwind_restore(dynarec_arm_t* dyn, int ninst, neoncache_t* cache)
 {
@@ -1327,14 +1346,14 @@ void updateUneeded(dynarec_arm_t* dyn)
             propagateXYMMNeeded(dyn, ninst, xmm_needed, ymm_needed, xmmh_needed, xmms_needed);
 
     }
-    // then proagate the unneeded one: those which are not needed (not used anymore and will be overwritten)
+    // Then propagate the unneeded ones: those that are not needed (no longer used and will be overwritten)
     for(int ninst=dyn->size-1; ninst>=0; --ninst) {
         if(dyn->insts[ninst].n.xmm_unneeded || dyn->insts[ninst].n.ymm_unneeded || dyn->insts[ninst].n.xmmh_unneeded || dyn->insts[ninst].n.xmms_unneeded) {
             for(int i=0; i<dyn->insts[ninst].pred_sz; ++i)
                 propagateXYMMUneeded(dyn, dyn->insts[ninst].pred[i], dyn->insts[ninst].n.xmm_unneeded, dyn->insts[ninst].n.ymm_unneeded, dyn->insts[ninst].n.xmmh_unneeded, dyn->insts[ninst].n.xmms_unneeded);
         }
     }
-    // try to add some preload of XYMM on jump were it would make sense
+    // Try to add XMM/YMM preloads on jumps where it makes sense
     for(int ninst=0; ninst<dyn->size; ++ninst)
         if((ninst && dyn->insts[ninst].pred_sz>1) || (!ninst && dyn->insts[ninst].pred_sz)) {
             int i2 = dyn->size+1;
@@ -1362,7 +1381,7 @@ void updateUneeded(dynarec_arm_t* dyn)
 void tryEarlyFpuBarrier(dynarec_arm_t* dyn, int last_fpu_used, int ninst)
 {
     // there is a barrier at ninst
-    // check if, up to last fpu_used, if there is some suspicious jump that would prevent the barrier to be put earlier
+    // Check up to last fpu_used for any suspicious jump that would prevent placing the barrier earlier
     int usefull = 0;
     for(int i=ninst-1; i>last_fpu_used; --i)
     {
@@ -1375,12 +1394,12 @@ void tryEarlyFpuBarrier(dynarec_arm_t* dyn, int last_fpu_used, int ninst)
         if(dyn->insts[i].x64.jmp && dyn->insts[i].x64.jmp_insts!=-1) {
             int i2 = dyn->insts[i].x64.jmp_insts;
             if(i2<last_fpu_used || i2>ninst) {
-                // check if some xmm/ymm/x87 stack are used in landing point
+                // Check if any xmm/ymm/x87 stack regs are used at the landing point
                 if(i2>ninst) {
                     if(dyn->insts[i2].n.xmm_used || dyn->insts[i2].n.ymm_used || dyn->insts[i2].n.stack)
                         return;
                 }
-                // we will stop there, not trying to guess too much thing
+                // Stop here rather than trying to guess too much
                 if((usefull && (i+1)!=ninst)) {
                     if((BOX64ENV(dynarec_dump) && BOX64ENV(dynarec_dump) != 3) || BOX64ENV(dynarec_log)>1) dynarec_log(LOG_NONE, "Putting early Float Barrier in %d for %d\n", i+1, ninst);
                     dyn->insts[i+1].x64.barrier|=BARRIER_FLOAT;
@@ -1510,6 +1529,11 @@ void updateYmm0s(dynarec_arm_t* dyn, int ninst, int max_ninst_reached)
 }
 
 
+void sse_mark_used(dynarec_arm_t* dyn, int ninst, int a)
+{
+    dyn->n.xmm_used |= 1<<a;
+}
+
 // AVX helpers
 void avx_mark_zero(dynarec_arm_t* dyn, int ninst, int reg)
 {
@@ -1556,6 +1580,8 @@ static int ymm_preload_reg(dynarec_arm_t* dyn, int ninst, int last, int ymm)
             (dyn->insts[ninst].n.neoncache[i].n==ymm
                 && (dyn->insts[ninst].n.neoncache[i].t==NEON_CACHE_YMMR || dyn->insts[ninst].n.neoncache[i].t==NEON_CACHE_YMMW))))
             i = -1; // nope
+        else if((i>=SCRATCH0) && dyn->insts[ninst].n.fpu_scratch && (i<SCRATCH0+dyn->insts[ninst].n.fpu_scratch))
+            i = -1; // need space for scratch regs
         else
             ++ninst;
     }
@@ -1568,54 +1594,88 @@ void addSSEPreload(dynarec_arm_t* dyn, int ninst, int i2, uint32_t preload)
         return;
     if(i2 && !dyn->insts[i2-1].x64.has_next)    // need a previous opcode to set the preload, unless it's the #0
         return;
-    // check if there is jump out or outside this loop
+    // Check if there is a jump out of or outside this loop
+    int has_host_call = 0;
     for(int i=i2; i<ninst; ++i) {
         if(!dyn->insts[i].x64.has_next || (dyn->insts[i].x64.barrier&BARRIER_FLOAT))
             return;
-        // for now, unneeded stop at first jump, so this should also stop there
+        // For now, unneeded propagation stops at the first jump, so stop here too
         if(dyn->insts[i].x64.jmp/* && ((dyn->insts[i].x64.jmp_insts>ninst) || (dyn->insts[i].x64.jmp_insts<i2))*/)
             return;
+        if(dyn->insts[i].host_call_clobber)
+            return;
+        if(dyn->insts[i].host_call)
+            has_host_call = 1;
     }
     uint16_t ymm_mask = 0;
+    uint16_t ymm_preload = 0;
+    uint16_t xmm_mask = 0;
+    uint32_t preloadw_xmmymm = 0;
     for(int i=0; i<16; ++i) {
         if(preload&(1<<i)) {
             int v = xmm_preload_reg(dyn, i2?(i2-1):0, ninst, i);
-            // propagate until not needed
+            // Check if it needs to be a written reg
             int i3 = i2;
+            int w = 0;
+            while(i3<ninst && !w) {
+                if(dyn->insts[i3].n.xmm_used&(1<<i)) {
+                    if(dyn->insts[i3].n.ssecache[i].write)
+                    w = 1;
+                }
+                ++i3;
+            }
+            preloadw_xmmymm |= w<<i;
+            // propagate until not needed
+            i3 = i2;
             while(i3<ninst) {
-                if(dyn->insts[i3].n.xmm_used&(1<<i))
+                if(dyn->insts[i3].n.xmm_used&(1<<i) || (dyn->insts[i3].purge_ymm&(1<<i)))
                     i3 = ninst;
                 else {
-                    dyn->insts[i3].n.ssecache[i].write = 0;
+                    dyn->insts[i3].n.ssecache[i].write = w;
                     dyn->insts[i3].n.ssecache[i].reg = v;
-                    dyn->insts[i3].n.neoncache[v].t = NEON_CACHE_XMMR;
+                    dyn->insts[i3].n.neoncache[v].t = w?NEON_CACHE_XMMW:NEON_CACHE_XMMR;
                     dyn->insts[i3].n.neoncache[v].n = i;
+                    if (i3 == i2) xmm_mask |= 1 << i;
                     ++i3;
                 }
             }
         }
         if(preload&(1<<(16+i))) {
             int v = ymm_preload_reg(dyn, i2?(i2-1):0, ninst, i);
-            if(v!=-1) {
-                ymm_mask |= 1<<i;
-                // propagate until not needed
+            if (v != -1) {
+                ymm_preload |= 1 << i;
+                // Check if it needs to be a written reg
                 int i3 = i2;
+                int w = 0;
+                while(i3<ninst && !w) {
+                    if(dyn->insts[i3].n.ymm_used&(1<<i)) {
+                        if(dyn->insts[i3].n.neoncache[v].t == NEON_CACHE_YMMW)
+                            w = 1;
+                    }
+                    ++i3;
+                }
+                // propagate until not needed
+                i3 = i2;
                 while(i3<ninst) {
                     if(dyn->insts[i3].n.ymm_used&(1<<i))
                         i3 = ninst;
                     else {
-                        dyn->insts[i3].n.neoncache[v].t = NEON_CACHE_YMMR;
+                        dyn->insts[i3].n.neoncache[v].t = w?NEON_CACHE_YMMW:NEON_CACHE_YMMR;
                         dyn->insts[i3].n.neoncache[v].n = i;
+                        if (i3 == i2) ymm_mask |= 1 << i;
                         ++i3;
                     }
                 }
+                preloadw_xmmymm |= w<<(i+16);
             }
         }
     }
-    preload = (preload&0xffff) | (ymm_mask<<16);    // update ymm_mask
-    //TODO: should check native calls too?
+    preload = (preload & 0xffff) | (ymm_preload << 16); // update ymm_mask
     dyn->insts[i2].preload_xmmymm = preload;
+    dyn->insts[i2].purge_ymm &= ~ymm_preload; // don't purge preloaded regs
+    dyn->insts[i2].preloadw_xmmymm = preloadw_xmmymm;
     dyn->insts[i2].preload_from = ninst;
-    dyn->insts[i2].n.xmm_unneeded |= preload&0xffff;
+    dyn->insts[i2].preload_host_call = has_host_call;
+    dyn->insts[i2].n.xmm_unneeded |= xmm_mask;
     dyn->insts[i2].n.ymm_unneeded |= ymm_mask;
 }

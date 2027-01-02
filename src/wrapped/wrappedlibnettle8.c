@@ -2,7 +2,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#define _GNU_SOURCE         /* See feature_test_macros(7) */
 #include <dlfcn.h>
 
 #include "wrappedlibs.h"
@@ -355,9 +354,9 @@ EXPORT void my_nettle_eax_set_key(x64emu_t* emu, void* key, void* cipher, void* 
     my->nettle_eax_set_key(key, cipher, findnettle_cipher_funcFct(f));
 }
 
-EXPORT void my_nettle_eax_set_nonce(x64emu_t* emu, void* eax, void* key, void* cipher)
+EXPORT void my_nettle_eax_set_nonce(x64emu_t* emu, void* eax, void* key, void* cipher, void* f, unsigned long len, void* nonce)
 {
-
+    my->nettle_eax_set_nonce(eax, key, cipher, findnettle_cipher_funcFct(f), len, nonce);
 }
 
 EXPORT void my_nettle_eax_update(x64emu_t* emu, void* eax, void* key, void* cipher, void* f, unsigned long len, void* data)

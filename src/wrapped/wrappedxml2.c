@@ -2,7 +2,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#define _GNU_SOURCE         /* See feature_test_macros(7) */
 #include <dlfcn.h>
 #include <stdarg.h>
 
@@ -1540,6 +1539,51 @@ EXPORT void* my_xmlCreateIOParserCtxt(x64emu_t* emu, my_xmlSAXHandler_t* p, void
     return ret;
 }
 
+#define SAX_WRAP(T, NAME, ...)                      \
+    my_xmlSAXHandler_t sax_handler = {0};           \
+    wrapSaxHandler(&sax_handler, sax);              \
+    T ret = my->NAME(sax, __VA_ARGS__);             \
+    restoreSaxHandler(&sax_handler, sax);           \
+    return ret
+
+EXPORT int my_xmlSAXUserParseFile(x64emu_t* emu, my_xmlSAXHandler_t* sax, void* user_data, void* filename)
+{
+    SAX_WRAP(int, xmlSAXUserParseFile, user_data, filename);
+}
+EXPORT int my_xmlSAXUserParseMemory(x64emu_t* emu, my_xmlSAXHandler_t* sax, void* user_data, void* buffer, int size)
+{
+    SAX_WRAP(int, xmlSAXUserParseMemory, user_data, buffer, size);
+}
+EXPORT void* my_xmlSAXParseDoc(x64emu_t* emu, my_xmlSAXHandler_t* sax, void* cur, int recovery)
+{
+    SAX_WRAP(void*, xmlSAXParseDoc, cur, recovery);
+}
+EXPORT void* my_xmlSAXParseDTD(x64emu_t* emu, my_xmlSAXHandler_t* sax, void* ExternalID, void* SystemID)
+{
+    SAX_WRAP(void*, xmlSAXParseDTD, ExternalID, SystemID);
+}
+EXPORT void* my_xmlSAXParseEntity(x64emu_t* emu, my_xmlSAXHandler_t* sax, void* filename)
+{
+    SAX_WRAP(void*, xmlSAXParseEntity, filename);
+}
+EXPORT void* my_xmlSAXParseFile(x64emu_t* emu, my_xmlSAXHandler_t* sax, void* filename, int recovery)
+{
+    SAX_WRAP(void*, xmlSAXParseFile, filename, recovery);
+}
+EXPORT void* my_xmlSAXParseFileWithData(x64emu_t* emu, my_xmlSAXHandler_t* sax, void* filename, int recovery, void* data)
+{
+    SAX_WRAP(void*, xmlSAXParseFileWithData, filename, recovery, data);
+}
+EXPORT void* my_xmlSAXParseMemory(x64emu_t* emu, my_xmlSAXHandler_t* sax, void* buffer, int size, int recovery)
+{
+    SAX_WRAP(void*, xmlSAXParseMemory, buffer, size, recovery);
+}
+EXPORT void* my_xmlSAXParseMemoryWithData(x64emu_t* emu, my_xmlSAXHandler_t* sax, void* buffer, int size, int recovery, void* data)
+{
+    SAX_WRAP(void*, xmlSAXParseMemoryWithData, buffer, size, recovery, data);
+}
+#undef SAX_WRAP
+
 EXPORT void*  my___xmlGenericError(x64emu_t* emu)
 {
     return reverse_xmlGenericErrorFunc_Fct(my->__xmlGenericError());
@@ -1610,6 +1654,28 @@ EXPORT int my_valuePush(x64emu_t* emu, void* a, void* b)
         return my->valuePush(a, b);
     else
         return my->xmlXPathValuePush(a, b);
+}
+
+EXPORT int my_xmlStrVPrintf(x64emu_t* emu, void* buf, int len, void* msg, x64_va_list_t V)
+{
+    #ifdef CONVERT_VALIST
+    CONVERT_VALIST(V);
+    #else
+    myStackAlignValist(emu, (const char*)msg, emu->scratch, V);
+    PREPARE_VALIST;
+    #endif
+    return my->xmlStrVPrintf(buf, len, msg, VARARGS);
+}
+
+EXPORT int my_xmlStrPrintf(x64emu_t* emu, void* buf, int len, void* msg, uintptr_t* b)
+{
+    #ifdef PREFER_CONVERT_VAARG
+    CREATE_VALIST_FROM_VAARG(b, emu->scratch, 3);
+    #else
+    myStackAlign(emu, (const char*)msg, b, emu->scratch, R_EAX, 3);
+    PREPARE_VALIST;
+    #endif
+    return my->xmlStrVPrintf(buf, len, msg, VARARGS);
 }
 
 #include "wrappedlib_init.h"

@@ -30,7 +30,6 @@ typedef intptr_t (*lEi_t)(int32_t);
 typedef intptr_t (*lEp_t)(void*);
 typedef intptr_t (*lES_t)(void*);
 typedef uintptr_t (*LEL_t)(uintptr_t);
-typedef uintptr_t (*LEp_t)(void*);
 typedef void* (*pEv_t)(void);
 typedef void* (*pFv_t)(void);
 typedef void* (*pEu_t)(uint32_t);
@@ -43,12 +42,14 @@ typedef void* (*pES_t)(void*);
 typedef char* (*tEp_t)(void*);
 typedef int32_t (*iEbp__t)(struct_p_t*);
 typedef void* (*pErl__t)(struct_l_t*);
+typedef int64_t (*IEbiiiiiiiiilt__t)(struct_iiiiiiiiilt_t*);
 typedef intptr_t (*lEriiiiiiiiilt__t)(struct_iiiiiiiiilt_t*);
 typedef void* (*pEriiiiiiiiilt__t)(struct_iiiiiiiiilt_t*);
 typedef void (*vEip_t)(int32_t, void*);
 typedef void (*vEpi_t)(void*, int32_t);
 typedef void (*vEpu_t)(void*, uint32_t);
 typedef void (*vEpp_t)(void*, void*);
+typedef int32_t (*iEiu_t)(int32_t, uint32_t);
 typedef int32_t (*iEip_t)(int32_t, void*);
 typedef int32_t (*iFip_t)(int32_t, void*);
 typedef int32_t (*iEup_t)(uint32_t, void*);
@@ -67,6 +68,7 @@ typedef void* (*pEpi_t)(void*, int32_t);
 typedef void* (*pEpL_t)(void*, uintptr_t);
 typedef void* (*pEpp_t)(void*, void*);
 typedef void* (*SEpp_t)(void*, void*);
+typedef double (*KEpBp__t)(void*, struct_p_t*);
 typedef int32_t (*iErLL_BLL__t)(struct_LL_t*, struct_LL_t*);
 typedef int32_t (*iEiBUUUULLLLLLLLLLLLLL__t)(int32_t, struct_UUUULLLLLLLLLLLLLL_t*);
 typedef void (*vEipp_t)(int32_t, void*, void*);
@@ -74,6 +76,7 @@ typedef void (*vEipV_t)(int32_t, void*, ...);
 typedef void (*vEpuu_t)(void*, uint32_t, uint32_t);
 typedef void (*vEpup_t)(void*, uint32_t, void*);
 typedef void (*vEppu_t)(void*, void*, uint32_t);
+typedef int32_t (*iEiiu_t)(int32_t, int32_t, uint32_t);
 typedef int32_t (*iEiip_t)(int32_t, int32_t, void*);
 typedef int32_t (*iEiiN_t)(int32_t, int32_t, ...);
 typedef int32_t (*iEiLp_t)(int32_t, uintptr_t, void*);
@@ -102,11 +105,13 @@ typedef uint64_t (*UEpBp_i_t)(void*, struct_p_t*, int32_t);
 typedef double (*KEpBp_a_t)(void*, struct_p_t*, void*);
 typedef intptr_t (*lEpBp_i_t)(void*, struct_p_t*, int32_t);
 typedef uintptr_t (*LEpBp_i_t)(void*, struct_p_t*, int32_t);
+typedef void* (*pEppBp__t)(void*, void*, struct_p_t*);
 typedef void (*vEiipp_t)(int32_t, int32_t, void*, void*);
 typedef void (*vEiipV_t)(int32_t, int32_t, void*, ...);
 typedef void (*vEpLLp_t)(void*, uintptr_t, uintptr_t, void*);
 typedef void (*vEppiV_t)(void*, void*, int32_t, ...);
 typedef int32_t (*iEiiip_t)(int32_t, int32_t, int32_t, void*);
+typedef int32_t (*iEiipu_t)(int32_t, int32_t, void*, uint32_t);
 typedef int32_t (*iEiipV_t)(int32_t, int32_t, void*, ...);
 typedef int32_t (*iEipii_t)(int32_t, void*, int32_t, int32_t);
 typedef int32_t (*iEipuu_t)(int32_t, void*, uint32_t, uint32_t);
@@ -117,6 +122,7 @@ typedef int32_t (*iEuupi_t)(uint32_t, uint32_t, void*, int32_t);
 typedef int32_t (*iEpipp_t)(void*, int32_t, void*, void*);
 typedef int32_t (*iEpipV_t)(void*, int32_t, void*, ...);
 typedef int32_t (*iEpuiL_t)(void*, uint32_t, int32_t, uintptr_t);
+typedef int32_t (*iFpupp_t)(void*, uint32_t, void*, void*);
 typedef int32_t (*iEpLpp_t)(void*, uintptr_t, void*, void*);
 typedef int32_t (*iEpLpV_t)(void*, uintptr_t, void*, ...);
 typedef int32_t (*iEppii_t)(void*, void*, int32_t, int32_t);
@@ -127,11 +133,13 @@ typedef uint32_t (*uEippu_t)(int32_t, void*, void*, uint32_t);
 typedef int64_t (*IEpBp_ia_t)(void*, struct_p_t*, int32_t, void*);
 typedef uint64_t (*UEpBp_ia_t)(void*, struct_p_t*, int32_t, void*);
 typedef uintptr_t (*LEpBp_ii_t)(void*, struct_p_t*, int32_t, int32_t);
+typedef void* (*pEppBp_a_t)(void*, void*, struct_p_t*, void*);
 typedef int32_t (*iEiiipu_t)(int32_t, int32_t, int32_t, void*, uint32_t);
 typedef int32_t (*iEiiipp_t)(int32_t, int32_t, int32_t, void*, void*);
 typedef int32_t (*iEiippi_t)(int32_t, int32_t, void*, void*, int32_t);
 typedef int32_t (*iEiLLLL_t)(int32_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 typedef int32_t (*iEipiup_t)(int32_t, void*, int32_t, uint32_t, void*);
+typedef int32_t (*iFipipu_t)(int32_t, void*, int32_t, void*, uint32_t);
 typedef int32_t (*iEippup_t)(int32_t, void*, void*, uint32_t, void*);
 typedef int32_t (*iEipppp_t)(int32_t, void*, void*, void*, void*);
 typedef int32_t (*iEuppLp_t)(uint32_t, void*, void*, uintptr_t, void*);
@@ -149,6 +157,7 @@ typedef int32_t (*iEipuurLL__t)(int32_t, void*, uint32_t, uint32_t, struct_LL_t*
 typedef int32_t (*iEpLiipp_t)(void*, uintptr_t, int32_t, int32_t, void*, void*);
 typedef int32_t (*iEpLiipV_t)(void*, uintptr_t, int32_t, int32_t, void*, ...);
 typedef int32_t (*iEpLiLpV_t)(void*, uintptr_t, int32_t, uintptr_t, void*, ...);
+typedef int32_t (*iEppiipi_t)(void*, void*, int32_t, int32_t, void*, int32_t);
 typedef int32_t (*iFpppupp_t)(void*, void*, void*, uint32_t, void*, void*);
 typedef int32_t (*iEppppup_t)(void*, void*, void*, void*, uint32_t, void*);
 typedef int32_t (*iEpppppp_t)(void*, void*, void*, void*, void*, void*);
@@ -159,11 +168,13 @@ typedef int32_t (*iFpippupp_t)(void*, int32_t, void*, void*, uint32_t, void*, vo
 typedef int32_t (*iEpippppp_t)(void*, int32_t, void*, void*, void*, void*, void*);
 typedef int32_t (*iEpLiLppp_t)(void*, uintptr_t, int32_t, uintptr_t, void*, void*, void*);
 typedef int32_t (*iFpuippupp_t)(void*, uint32_t, int32_t, void*, void*, uint32_t, void*, void*);
+typedef int32_t (*iEpupuuuuu_t)(void*, uint32_t, void*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 
 #define SUPER() ADDED_FUNCTIONS() \
 	GO(__cxa_pure_virtual, vFv_t) \
 	GO(exit, vFi_t) \
 	GO(__libc_free, vEp_t) \
+	GO(__res_nclose, vEp_t) \
 	GO(__sched_cpufree, vEp_t) \
 	GO(freeaddrinfo, vEp_t) \
 	GO(regfree, vEp_t) \
@@ -172,6 +183,7 @@ typedef int32_t (*iFpuippupp_t)(void*, uint32_t, int32_t, void*, void*, uint32_t
 	GO(getpagesize, iEv_t) \
 	GO(sched_getcpu, iEv_t) \
 	GO(__close_nocancel, iEi_t) \
+	GO(__res_ninit, iEp_t) \
 	GO(shmdt, iEp_t) \
 	GO(sysinfo, iEp_t) \
 	GO(__time64, IEp_t) \
@@ -180,7 +192,6 @@ typedef int32_t (*iFpuippupp_t)(void*, uint32_t, int32_t, void*, void*, uint32_t
 	GO(sysconf, lEi_t) \
 	GO(atol, lEp_t) \
 	GO(ftell, lES_t) \
-	GO(__mktime64, LEp_t) \
 	GO(__ctype_b_loc, pEv_t) \
 	GO(__ctype_tolower_loc, pEv_t) \
 	GO(__ctype_toupper_loc, pEv_t) \
@@ -210,8 +221,11 @@ typedef int32_t (*iFpuippupp_t)(void*, uint32_t, int32_t, void*, void*, uint32_t
 	GO(__secure_getenv, tEp_t) \
 	GO(getifaddrs, iEbp__t) \
 	GO(ctime, pErl__t) \
+	GO(__mktime64, IEbiiiiiiiiilt__t) \
 	GO(asctime, pEriiiiiiiiilt__t) \
+	GO(__res_iclose, vEpi_t) \
 	GO(_obstack_newchunk, vEpi_t) \
+	GO(pidfd_open, iEiu_t) \
 	GO(__futimens64, iEip_t) \
 	GO(fstatvfs, iEip_t) \
 	GO(fstatvfs64, iEip_t) \
@@ -240,14 +254,17 @@ typedef int32_t (*iFpuippupp_t)(void*, uint32_t, int32_t, void*, void*, uint32_t
 	GO(backtrace_symbols, pEpi_t) \
 	GO(__libc_realloc, pEpL_t) \
 	GO(__cmsg_nxthdr, pEpp_t) \
+	GO(__ctime64_r, pEpp_t) \
 	GO(__gmtime_r, pEpp_t) \
 	GO(getservbyname, pEpp_t) \
 	GO(gmtime_r, pEpp_t) \
 	GO(localtime_r, pEpp_t) \
+	GO(strtold, KEpBp__t) \
 	GO(__getrusage64, iEiBUUUULLLLLLLLLLLLLL__t) \
 	GO(vsyslog, vEipp_t) \
 	GO(syslog, vEipV_t) \
 	GO(_ITM_addUserCommitAction, vEpup_t) \
+	GO(pidfd_getfd, iEiiu_t) \
 	GO(__shmctl64, iEiip_t) \
 	GO(__fcntl_time64, iEiiN_t) \
 	GO(__ioctl_time64, iEiLp_t) \
@@ -284,6 +301,7 @@ typedef int32_t (*iFpuippupp_t)(void*, uint32_t, int32_t, void*, void*, uint32_t
 	GO(wcstoul, LEpBp_i_t) \
 	GO(__vsyslog_chk, vEiipp_t) \
 	GO(__syslog_chk, vEiipV_t) \
+	GO(pidfd_send_signal, iEiipu_t) \
 	GO(sendmmsg, iEipuu_t) \
 	GO(__xmknod, iEipup_t) \
 	GO(__fstatat64_time64, iEippi_t) \
@@ -292,6 +310,7 @@ typedef int32_t (*iFpuippupp_t)(void*, uint32_t, int32_t, void*, void*, uint32_t
 	GO(utimensat, iEippi_t) \
 	GO(readlinkat, iEippL_t) \
 	GO(waitid, iEuupi_t) \
+	GO(__ppoll64, iFpupp_t) \
 	GO(getaddrinfo, iEpppp_t) \
 	GO(regerror, uEippu_t) \
 	GO(__isoc23_strtoll_l, IEpBp_ia_t) \
@@ -301,6 +320,7 @@ typedef int32_t (*iFpuippupp_t)(void*, uint32_t, int32_t, void*, void*, uint32_t
 	GO(__prctl_time64, iEiLLLL_t) \
 	GO(prctl, iEiLLLL_t) \
 	GO(statx, iEipiup_t) \
+	GO(renameat2, iFipipu_t) \
 	GO(getprotobynumber_r, iEippup_t) \
 	GO(__select64, iEipppp_t) \
 	GO(getopt_long, iEipppp_t) \
@@ -313,6 +333,8 @@ typedef int32_t (*iFpuippupp_t)(void*, uint32_t, int32_t, void*, void*, uint32_t
 	GO(getgrnam_r, iEpppLp_t) \
 	GO(getpwnam_r, iEpppLp_t) \
 	GO(recvmmsg, iEipuurLL__t) \
+	GO(res_nquery, iEppiipi_t) \
+	GO(res_nsearch, iEppiipi_t) \
 	GO(gethostbyname_r, iFpppupp_t) \
 	GO(getservbyname_r, iEppppup_t) \
 	GO(process_vm_readv, lEipLpLL_t) \

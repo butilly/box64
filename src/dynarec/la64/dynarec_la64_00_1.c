@@ -93,7 +93,6 @@ uintptr_t dynarec64_00_1(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
         case 0x56:
         case 0x57:
             INST_NAME("PUSH reg");
-            MARK_LEAF_RSP(LEAF_RSP_PUSHPOP);
             SCRATCH_USAGE(0);
             gd = TO_NAT((opcode & 0x07) + (rex.b << 3));
             MARKREGsz(gd);
@@ -110,8 +109,6 @@ uintptr_t dynarec64_00_1(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
         case 0x5E:
         case 0x5F:
             INST_NAME("POP reg");
-            MARK_LEAF_RSP(LEAF_RSP_PUSHPOP);
-            if (opcode == 0x5C) MARK_LEAF_RSP(LEAF_RSP_REF);
             SCRATCH_USAGE(0);
             SMREAD();
             gd = TO_NAT((opcode & 0x07) + (rex.b << 3));
@@ -122,7 +119,6 @@ uintptr_t dynarec64_00_1(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
         case 0x60:
             if (rex.is32bits) {
                 INST_NAME("PUSHAD");
-                MARK_LEAF_RSP(LEAF_RSP_PUSHPOP);
                 MV(x1, xRSP);
                 PUSH1_32(xRAX);
                 PUSH1_32(xRCX);
@@ -150,7 +146,6 @@ uintptr_t dynarec64_00_1(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
         case 0x61:
             if (rex.is32bits) {
                 INST_NAME("POPAD");
-                MARK_LEAF_RSP(LEAF_RSP_PUSHPOP);
                 SMREAD();
                 POP1_32(xRDI);
                 POP1_32(xRSI);
@@ -250,7 +245,6 @@ uintptr_t dynarec64_00_1(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
             break;
         case 0x68:
             INST_NAME("PUSH Id");
-            MARK_LEAF_RSP(LEAF_RSP_PUSHPOP);
             if (!rex.is32bits) UP32_READ(xRSP);
             i64 = F32S;
             if (PK(0) == 0xC3) {
@@ -270,46 +264,58 @@ uintptr_t dynarec64_00_1(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
             }
             break;
         case 0x69:
-            INST_NAME("IMUL Gd, Ed, Id");
+        case 0x6B:
+            INST_NAME(opcode == 0x69 ? "IMUL Gd, Ed, Id" : "IMUL Gd, Ed, Ib");
             SETFLAGS(X_ALL, SF_SET_NODF, NAT_FLAGS_NOFUSION);
             nextop = F8;
             GETGDd;
-            GETED(4);
-            i64 = F32S;
-            MOV64x(x4, i64);
+            GETED(opcode == 0x69 ? 4 : 1);
+            i64 = opcode == 0x69 ? F32S : F8S;
             CLEAR_FLAGS(x3);
-            if (rex.w) {
-                UFLAG_IF {
+            UFLAG_IF { SET_DFNONE(); }
+            int result_zero_extended = 0;
+            if (!i64) {
+                OR(gd, xZR, xZR);
+                result_zero_extended = 1;
+            } else if (i64 == 1) {
+                if (gd != ed) OR(gd, ed, ed);
+            } else IFX (X_CF | X_OF) {
+                MOV64x(x4, i64);
+                if (rex.w) {
                     MULH_D(x3, ed, x4);
                     MUL_D(gd, ed, x4);
-                    SET_DFNONE();
-                    IFX (X_CF | X_OF) {
-                        SRAI_D(x4, gd, 63);
-                        XOR(x3, x3, x4);
-                        SNEZ(x3, x3);
-                        IFX (X_CF) BSTRINS_D(xFlags, x3, F_CF, F_CF);
-                        IFX (X_OF) BSTRINS_D(xFlags, x3, F_OF, F_OF);
-                    }
+                    SRAI_D(x4, gd, 63);
+                    XOR(x3, x3, x4);
                 } else {
-                    MUL_D(gd, ed, x4);
+                    MULW_D_W(x5, ed, x4);
+                    SEXT_W(gd, x5);
+                    XOR(x3, gd, x5);
+                }
+                SNEZ(x3, x3);
+                IFX (X_CF) BSTRINS_D(xFlags, x3, F_CF, F_CF);
+                IFX (X_OF) BSTRINS_D(xFlags, x3, F_OF, F_OF);
+            } else if (i64 == -1) {
+                SUBxw(gd, xZR, ed);
+            } else if (i64 > 1 && !(i64 & (i64 - 1))) {
+                SLLI_D(gd, ed, __builtin_ctzll(i64));
+            } else if (i64 == 3 || i64 == 5 || i64 == 9 || i64 == 17) {
+                int shift = __builtin_ctzll(i64 - 1);
+                if (rex.w) {
+                    ALSL_D(gd, ed, ed, shift);
+                } else {
+                    ALSL_WU(gd, ed, ed, shift);
+                    result_zero_extended = 1;
                 }
             } else {
-                UFLAG_IF {
-                    SLLI_W(x3, ed, 0);
-                    MUL_D(x5, x3, x4);
-                    SRLI_D(x3, x5, 32);
-                    SLLI_W(gd, x5, 0);
-                    SET_DFNONE();
-                    IFX (X_CF | X_OF) {
-                        XOR(x3, gd, x5);
-                        SNEZ(x3, x3);
-                        IFX (X_CF) BSTRINS_D(xFlags, x3, F_CF, F_CF);
-                        IFX (X_OF) BSTRINS_D(xFlags, x3, F_OF, F_OF);
-                    }
-                } else {
-                    MUL_W(gd, ed, x4);
+                MOV64x(x4, i64);
+                MULxw(gd, ed, x4);
+            }
+            if (!rex.w) {
+                if (result_zero_extended) {
+                    UP32_ZERO(gd);
+                } else if (NEED_ZEROUP(gd)) {
+                    ZEROUP_RESULT(gd);
                 }
-                if (NEED_ZEROUP(gd)) ZEROUP_RESULT(gd);
             }
             IFX (X_SF) {
                 SRLI_D(x3, gd, rex.w ? 63 : 31);
@@ -320,7 +326,6 @@ uintptr_t dynarec64_00_1(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
             break;
         case 0x6A:
             INST_NAME("PUSH Ib");
-            MARK_LEAF_RSP(LEAF_RSP_PUSHPOP);
             if (!rex.is32bits) UP32_READ(xRSP);
             i64 = F8S;
             if (!i64) {
@@ -330,55 +335,6 @@ uintptr_t dynarec64_00_1(dynarec_la64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                 PUSH1mz(x3);
             }
             SMWRITE();
-            break;
-        case 0x6B:
-            INST_NAME("IMUL Gd, Ed, Ib");
-            SETFLAGS(X_ALL, SF_SET_NODF, NAT_FLAGS_NOFUSION);
-            nextop = F8;
-            GETGDd;
-            GETED(1);
-            i64 = F8S;
-            MOV64x(x4, i64);
-            CLEAR_FLAGS(x3);
-            if (rex.w) {
-                UFLAG_IF {
-                    MULH_D(x3, ed, x4);
-                    MUL_D(gd, ed, x4);
-                    SET_DFNONE();
-                    IFX (X_CF | X_OF) {
-                        SRAI_D(x4, gd, 63);
-                        XOR(x3, x3, x4);
-                        SNEZ(x3, x3);
-                        IFX (X_CF) BSTRINS_D(xFlags, x3, F_CF, F_CF);
-                        IFX (X_OF) BSTRINS_D(xFlags, x3, F_OF, F_OF);
-                    }
-                } else {
-                    MUL_D(gd, ed, x4);
-                }
-            } else {
-                UFLAG_IF {
-                    SLLI_W(x3, ed, 0);
-                    MUL_D(x5, x3, x4);
-                    SRLI_D(x3, x5, 32);
-                    SLLI_W(gd, x5, 0);
-                    SET_DFNONE();
-                    IFX (X_CF | X_OF) {
-                        XOR(x3, gd, x5);
-                        SNEZ(x3, x3);
-                        IFX (X_CF) BSTRINS_D(xFlags, x3, F_CF, F_CF);
-                        IFX (X_OF) BSTRINS_D(xFlags, x3, F_OF, F_OF);
-                    }
-                } else {
-                    MUL_W(gd, ed, x4);
-                }
-                if (NEED_ZEROUP(gd)) ZEROUP_RESULT(gd);
-            }
-            IFX (X_SF) {
-                SRLI_D(x3, gd, rex.w ? 63 : 31);
-                BSTRINS_D(xFlags, x3, F_SF, F_SF);
-            }
-            IFX (X_PF) emit_pf(dyn, ninst, gd, x3, x4);
-            IFX (X_ALL) SPILL_EFLAGS();
             break;
         case 0x6C:
         case 0x6D:

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#define _GNU_SOURCE
 #include <string.h>
 #include <sched.h>
 
@@ -7,6 +6,13 @@
 #include "../emu/x64emu_private.h"
 #include "debug.h"
 #include "freq.h"
+
+// Frequency, in MHz, at which the rdtsc opcode really advances (host counter + emulation shift)
+static uint32_t emulatedTSCmhz()
+{
+    uint32_t mhz = (uint32_t)((ReadTSCFrequency(NULL) << box64_rdtsc_shift) / 1000000);
+    return (mhz < 100) ? 1000 : mhz;   // no usable measurement, keep a sane default
+}
 
 void my_cpuid(x64emu_t* emu)
 {
@@ -32,17 +38,14 @@ void my_cpuid(x64emu_t* emu)
                 ncpu=64;
         }
     }
-    static char branding[3*4*4+1] = "";
+    static char branding[3*4*4+1] = {0};
     if(!branding[0]) {
-        strncpy(branding, box64_sysinfo.box64_cpuname, 3*4*4);
-        while(strlen(branding)<3*4*4) {
-            memmove(branding+1, branding, strlen(branding)+1);
-            branding[0] = ' ';
-        }
+        if(box64_sysinfo.box64_cpuname)
+            strncpy(branding, box64_sysinfo.box64_cpuname, 3*4*4);
+        for(size_t i=strlen(branding); i<3*4*4; ++i) branding[i] = ' ';
     }
     uint32_t subleaf = R_ECX;
     uint32_t tmp32u = R_EAX;
-    //printf_log(LOG_INFO, "%04d|%p: cpuid leaf=0x%x (subleaf=0x%x)", GetTID(), (void*)R_RIP, tmp32u, subleaf);
     switch(tmp32u) {
         case 0x0:
             // emulate a P4. TODO: Emulate a Core2?
@@ -109,7 +112,7 @@ void my_cpuid(x64emu_t* emu)
                     | 1<<24     // fxsr (fxsave, fxrestore)
                     | 1<<25     // SSE
                     | 1<<26     // SSE2
-                    //| (BOX64ENV(cputype)?0:1)<<28     // HTT / Multi-core
+                    | (BOX64ENV(cputype)?0:(ncpu>1))<<28     // HTT / Multi-core (Intel persona, when the host has more than one logical core)
                     ;
             R_RCX =   1<<0      // SSE3
                     | BOX64ENV(pclmulqdq)<<1      // PCLMULQDQ
@@ -256,18 +259,20 @@ void my_cpuid(x64emu_t* emu)
                 R_RAX = R_RBX = R_RCX = R_RDX = 0;
             }
             break;
-        case 0xD:
+        case 0xD: {
             // Processor Extended State Enumeration Main Leaf / Sub Leaf
+            const uint32_t xsave_size = 512 + 64 + 16 * 16;
             switch(subleaf) {
             case 0:
                 R_RAX = 0b111;          // x87 SSE AVX saved
-                R_RBX = 512+64+16*16;     // size of xsave/xrstor
-                R_RCX = 512+64+16*16;     // maximum size of xsave area
+                R_RBX = xsave_size;     // size of xsave/xrstor
+                R_RCX = xsave_size;     // maximum size of xsave area
                 R_RDX = 0;              // more bits
                 break;
             case 1:
-                R_RAX = 0;      // XSAVEOPT (0) and XSAVEC (1), XGETBV with ECX=1 (2) XSAVES (3) and XFD (4) not supported yet
-                R_RCX = R_RBX = R_RDX = 0;
+                R_RAX = 1<<1;           // XSAVEC and compacted XRSTOR
+                R_RBX = xsave_size;     // compacted size for the state enabled in XCR0
+                R_RCX = R_RDX = 0;
                 break;
             case 2:
                 // componant 2: avx
@@ -281,6 +286,7 @@ void my_cpuid(x64emu_t* emu)
                 break;
             }
             break;
+        }
         case 0xE:   //?
             R_RAX = R_RCX = R_RBX = R_RDX = 0;
             break;
@@ -341,18 +347,12 @@ void my_cpuid(x64emu_t* emu)
                 // reserved
                 R_RAX = R_RBX = R_RCX = R_RDX = 0;
             } else {
-                // TSC core frenquency
-                R_RAX = 0x02;  // denominator
-                R_RBX = 0x120;  // numerator
-                /*{
-                    uint64_t freq = ReadTSCFrequency(emu);
-                    while(freq>100000000) {
-                        freq/=10;
-                        R_RAX *= 10;
-                    }
-                    R_RCX = freq;  // nominal frequency in Hz
-                }*/
-                R_RCX = 0;
+                // TSC / Core Crystal Clock. The core (TSC) frequency is ECX * EBX / EAX, so it must
+                // describe the rate the rdtsc opcode really advances at.
+                uint32_t mhz = emulatedTSCmhz();
+                R_RAX = 100;              // denominator
+                R_RBX = mhz;              // numerator
+                R_RCX = 100*1000*1000;    // core crystal clock, in Hz
                 R_RDX = 0;
             }
             break;
@@ -572,5 +572,5 @@ void my_cpuid(x64emu_t* emu)
             R_RCX = 0;
             R_RDX = 0;
     }
-    //printf_log_prefix(0, LOG_INFO, " => EAX=%08x EBX=%08x ECX=%08x EDX=%08x\n", R_RAX, R_RBX, R_RCX, R_RDX);
+    //printf_log_prefix(0, LOG_INFO, "cpuid_ret leaf=0x%x eax=%08x ebx=%08x ecx=%08x edx=%08x\n", tmp32u, R_RAX, R_RBX, R_RCX, R_RDX);
 }

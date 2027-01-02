@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#define _GNU_SOURCE
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -105,6 +104,13 @@ uintptr_t Run66(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
         break;
 
     case 0x0F:                              /* more opcdes */
+        if (!rex.rep && (PK(0) == 0x00 || PK(0) == 0x02 || PK(0) == 0x03 || (PK(0) == 0x01 && (PK(1) & 0x38) == 0x20))) {
+#ifdef TEST_INTERPRETER
+            return Test0F(test, rex, addr, step);
+#else
+            return Run0F(emu, rex, addr, step);
+#endif
+        }
         switch(rex.rep) {
             case 0:
                 #ifdef TEST_INTERPRETER
@@ -371,9 +377,15 @@ uintptr_t Run66(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
         break;
     case 0x8F:                              /* POP Ew */
         nextop = F8;
-        tmp16u = Pop16(emu);    // to handle pop [RSP] stuffs
+        tmp16u = Pop16(emu);    // Compute the destination using the post-POP SP.
         GETEW(0);
-        EW->word[0] = tmp16u;
+        if (MODREG) {
+            EW->word[0] = tmp16u;
+        } else {
+            R_RSP -= 2;
+            EW->word[0] = tmp16u;
+            R_RSP += 2;
+        }
         break;
     case 0x90:                      /* NOP or XCHG R8d, AX*/
     case 0x91:
@@ -599,11 +611,11 @@ uintptr_t Run66(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
         nextop = F8;
         GETEW(1);
         tmp8u = F8 /*& 0x1f*/;
-        if (!BOX64ENV(cputype) && MODREG && ((nextop>>3)&7) <= 1 && ((tmp8u&0x1f)>1)) {
+        if (!BOX64ENV(cputype) && MODREG && ((nextop >> 3) & 7) <= 1 && ((tmp8u & 0x1f) > 1)) {
             CHECK_FLAGS(emu);
-            tmp8u2=ACCESS_FLAG(F_OF);
+            tmp8u2 = ACCESS_FLAG(F_OF);
         }
-        switch((nextop>>3)&7) {
+        switch ((nextop >> 3) & 7) {
             case 0: EW->word[0] = rol16(emu, EW->word[0], tmp8u); break;
             case 1: EW->word[0] = ror16(emu, EW->word[0], tmp8u); break;
             case 2: EW->word[0] = rcl16(emu, EW->word[0], tmp8u); break;
@@ -613,7 +625,7 @@ uintptr_t Run66(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
             case 5: EW->word[0] = shr16(emu, EW->word[0], tmp8u); break;
             case 7: EW->word[0] = sar16(emu, EW->word[0], tmp8u); break;
         }
-        if (!BOX64ENV(cputype) && MODREG && ((nextop>>3)&7) <= 1 && ((tmp8u&0x1f)>1)) CONDITIONAL_SET_FLAG(tmp8u2, F_OF);
+        if (!BOX64ENV(cputype) && MODREG && ((nextop >> 3) & 7) <= 1 && ((tmp8u & 0x1f) > 1)) CONDITIONAL_SET_FLAG(tmp8u2, F_OF);
         break;
 
     case 0xC7:                              /* MOV Ew,Iw */
@@ -753,10 +765,12 @@ uintptr_t Run66(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
             case 6:                 /* DIV Ew */
                 GETEW(0);
                 div16(emu, EW->word[0]);
+                CHECK_DIV0(emu);
                 break;
             case 7:                 /* IDIV Ew */
                 GETEW(0);
                 idiv16(emu, EW->word[0]);
+                CHECK_DIV0(emu);
                 break;
         }
         break;

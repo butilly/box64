@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#define _GNU_SOURCE         /* See feature_test_macros(7) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +19,7 @@
 #include "x64tls.h"
 #include "elfloader.h"
 #include "elfs/elfloader_private.h"
+#include "mydlfcn.h"
 
 typedef struct dllib_s {
     library_t*  lib;
@@ -27,6 +27,7 @@ typedef struct dllib_s {
     int         dlopened;
     int         is_self;
     int         full;
+    void*       handle;
 } dllib_t;
 
 #define ERROR_LEN 128
@@ -81,13 +82,38 @@ void dl_set_error(const char* msg)
 
 #define SET_ERROR(M, ...) do { snprintf(dl->last_msg, ERROR_LEN, M, __VA_ARGS__); dl->is_error=1; } while(0)
 
+static void* dl_set_handle(dlprivate_t* dl, size_t idx)
+{
+    void* handle = NULL;
+    #ifdef BOX32
+    if(box64_is32bits)
+        handle = getLinkMapLib32(dl->dllibs[idx].lib);
+    else
+    #endif
+        handle = getLinkMapLib(dl->dllibs[idx].lib);
+    if(!handle)
+        handle = (void*)(idx+1);
+    dl->dllibs[idx].handle = handle;
+    return handle;
+}
+
+static size_t dl_handle_index(dlprivate_t* dl, void* handle)
+{
+    size_t nlib = (size_t)handle - 1;
+    // size_t is unsigned
+    if(nlib<dl->lib_sz)
+        return nlib;
+    for(size_t i=MIN_NLIB; i<dl->lib_sz; ++i)
+        if(dl->dllibs[i].full && dl->dllibs[i].handle==handle)
+            return i;
+    return (size_t)-1;
+}
+
 library_t* dl_get_library(void* handle)
 {
     dlprivate_t *dl = my_context->dlprivate;
     CLEARERR;
-    size_t nlib = (size_t)handle;
-    --nlib;
-    // size_t is unsigned
+    size_t nlib = dl_handle_index(dl, handle);
     if(nlib>=dl->lib_sz) {
         SET_ERROR("Bad handle %p)\n", handle);
         return (void*)-1LL;
@@ -187,8 +213,8 @@ static void* my_dlopen_internal(x64emu_t* emu, void *filename, int flag)
                 ++dl->dllibs[i].count;
                 if(!is_local && isLibLocal(dl->dllibs[i].lib))
                     promoteLocalLibGlobal(dl->dllibs[i].lib);
-                printf_dlsym(LOG_DEBUG, "dlopen: Recycling %s/%p count=%ld (dlopened=%ld, elf_index=%d)\n", rfilename, (void*)(i+1), dl->dllibs[i].count, dl->dllibs[i].dlopened, GetElfIndex(dl->dllibs[i].lib));
-                return (void*)(i+1);
+                printf_dlsym(LOG_DEBUG, "dlopen: Recycling %s/%p count=%ld (dlopened=%ld, elf_index=%d)\n", rfilename, dl->dllibs[i].handle, dl->dllibs[i].count, dl->dllibs[i].dlopened, GetElfIndex(dl->dllibs[i].lib));
+                return dl->dllibs[i].handle;
             }
         }
         lib = GetLibInternal(rfilename);
@@ -211,8 +237,9 @@ static void* my_dlopen_internal(x64emu_t* emu, void *filename, int flag)
                 IncRefCount(dl->dllibs[idx].lib, emu);
                 SetDlOpenIdx(lib, idx);
                 refreshTLSData(emu);
-                printf_dlsym(LOG_DEBUG, "dlopen: New handle %p (%s), dlopened=%ld\n", (void*)(idx+1), (char*)filename, dlopened);
-                return (void*)(idx+1);
+                void* handle = dl_set_handle(dl, idx);
+                printf_dlsym(LOG_DEBUG, "dlopen: New handle %p (%s), dlopened=%ld\n", handle, (char*)filename, dlopened);
+                return handle;
 
             }
             printf_dlsym(LOG_DEBUG, " => not present\n");
@@ -258,7 +285,7 @@ static void* my_dlopen_internal(x64emu_t* emu, void *filename, int flag)
         for (size_t i=MIN_NLIB; i<dl->lib_sz; ++i) {
             if(dl->dllibs[i].is_self) {
                 ++dl->dllibs[i].count;
-                return (void*)(i+1);
+                return dl->dllibs[i].handle;
             }
         }
         printf_dlsym(LOG_DEBUG, "Call to dlopen(NULL, %X)\n", flag);
@@ -280,8 +307,9 @@ static void* my_dlopen_internal(x64emu_t* emu, void *filename, int flag)
     dl->dllibs[idx].is_self = lib?0:1;
     dl->dllibs[idx].full = 1;
     SetDlOpenIdx(lib, idx);
-    printf_dlsym(LOG_DEBUG, "dlopen: New handle %p (%s), dlopened=%ld\n", (void*)(idx+1), (char*)filename, dlopened);
-    return (void*)(idx+1);
+    void* handle = dl_set_handle(dl, idx);
+    printf_dlsym(LOG_DEBUG, "dlopen: New handle %p (%s), dlopened=%ld\n", handle, (char*)filename, dlopened);
+    return handle;
 }
 void* my_dlopen(x64emu_t* emu, void *filename, int flag)
 {
@@ -329,7 +357,7 @@ int recursive_dlsym_lib(kh_libs_t* collection, library_t* lib, const char* rsymb
     if(lib->getweak(lib, rsymbol, start, end, 0, &weak, version, vername, 1, veropt, NULL))
         return 1;
     // look in other libs
-    int n = GetNeededLibsN(lib);
+    int n = GetNeededLibsInitN(lib);
     for (int i=0; i<n; ++i) {
         library_t *l = GetNeededLib(lib, i);
         if(recursive_dlsym_lib(collection, l, rsymbol, start, end, version, vername, veropt))
@@ -349,6 +377,19 @@ int my_dlsym_lib(library_t* lib, const char* rsymbol, uintptr_t *start, uintptr_
     return ret;
 }
 
+static int dlsym_global(const char* name, uintptr_t* start, uintptr_t* end, int version, const char* vername)
+{
+    // RTLD_DEFAULT and dlopen(NULL) search the executable before preloads
+    if(my_context->preload) {
+        elfheader_t* executable = my_context->elfs[0];
+        int veropt = 0;
+        if(ElfGetGlobalSymbolStartEnd(executable, start, end, name, &version, &vername, 0, &veropt)
+        || ElfGetWeakSymbolStartEnd(executable, start, end, name, &version, &vername, 0, &veropt))
+            return 1;
+    }
+    return GetGlobalSymbolStartEnd(my_context->maplib, name, start, end, NULL, version, vername, 0, NULL);
+}
+
 static void* my_dlsym_internal_unlocked(x64emu_t* emu, void *handle, void *symbol, int version, const char* vername)
 {
     (void)emu;
@@ -360,18 +401,6 @@ static void* my_dlsym_internal_unlocked(x64emu_t* emu, void *handle, void *symbo
     if(box64_is32bits && handle==(void*)0xffffffff)
         handle = (void*)~0LL;
     CLEARERR;
-    if(handle==NULL) {
-        // special case, look globably
-        if(GetGlobalSymbolStartEnd(my_context->maplib, rsymbol, &start, &end, NULL, version, vername, 0, NULL)) {
-            printf_dlsym_prefix(0, LOG_NEVER, "%p\n", (void*)start);
-            pthread_mutex_unlock(&mutex);
-            return (void*)start;
-        }
-        SET_ERROR("Symbol \"%s\" not found in %p)\n", rsymbol, handle);
-        printf_dlsym_prefix(0, LOG_NEVER, "%p\n", NULL);
-        pthread_mutex_unlock(&mutex);
-        return NULL;
-    }
     if(handle==(void*)~0LL) {
         // special case, look globably after self in the lm chain (RTLD_NEXT)
         uintptr_t ret_addr = 0;
@@ -387,7 +416,7 @@ static void* my_dlsym_internal_unlocked(x64emu_t* emu, void *handle, void *symbo
             pthread_mutex_unlock(&mutex);
             return (void*)start;
         }
-        if(version==-1)
+        if(version==ELF_VERSION_DEFAULT)
             SET_ERROR("Symbol \"%s\" not found in %p)\n", rsymbol, handle);
         else
             SET_ERROR("Symbol \"%s@%s\" not found in %p)\n", rsymbol, vername, handle);
@@ -395,53 +424,29 @@ static void* my_dlsym_internal_unlocked(x64emu_t* emu, void *handle, void *symbo
         pthread_mutex_unlock(&mutex);
         return NULL;
     }
-    size_t nlib = (size_t)handle;
-    --nlib;
-    // size_t is unsigned
-    if(nlib>=dl->lib_sz) {
-        SET_ERROR("Bad handle %p)\n", handle);
-        printf_dlsym_prefix(0, LOG_NEVER, "%p\n", NULL);
-        pthread_mutex_unlock(&mutex);
-        return NULL;
-    }
-    if(!dl->dllibs[nlib].count || !dl->dllibs[nlib].full) {
-        SET_ERROR("Bad handle %p (already closed))\n", handle);
+    library_t* lib = handle ? dl_get_library(handle) : NULL;
+    if(lib==(library_t*)-1LL) {
         printf_dlsym_prefix(0, LOG_NEVER, "%p\n", (void*)NULL);
         pthread_mutex_unlock(&mutex);
         return NULL;
     }
-    if(dl->dllibs[nlib].lib) {
-        if(my_dlsym_lib(dl->dllibs[nlib].lib, rsymbol, &start, &end, version, vername)==0) {
+    if(lib) {
+        if(my_dlsym_lib(lib, rsymbol, &start, &end, version, vername)==0) {
             // not found
-            if(version==-1)
-                printf_dlsym_prefix(0, LOG_NEVER, "%p\nCall to dlsym(%s, \"%s\") Symbol not found\n", NULL, GetNameLib(dl->dllibs[nlib].lib), rsymbol);
+            if(version==ELF_VERSION_DEFAULT)
+                printf_dlsym_prefix(0, LOG_NEVER, "%p\nCall to dlsym(%s, \"%s\") Symbol not found\n", NULL, GetNameLib(lib), rsymbol);
             else
-                printf_dlsym_prefix(0, LOG_NEVER, "%p\nCall to dlvsym(%s, \"%s\", \"%s\") Symbol not found\n", NULL, GetNameLib(dl->dllibs[nlib].lib), rsymbol, vername?vername:"NULL");
+                printf_dlsym_prefix(0, LOG_NEVER, "%p\nCall to dlvsym(%s, \"%s\", \"%s\") Symbol not found\n", NULL, GetNameLib(lib), rsymbol, vername?vername:"NULL");
             printf_log_prefix(0, LOG_DEBUG, " Symbol not found\n");
-            if(version==-1)
-                SET_ERROR("Symbol \"%s\" not found in %p(%s)", rsymbol, handle, GetNameLib(dl->dllibs[nlib].lib));
+            if(version==ELF_VERSION_DEFAULT)
+                SET_ERROR("Symbol \"%s\" not found in %p(%s)", rsymbol, handle, GetNameLib(lib));
             else
-                SET_ERROR("Symbol \"%s@%s\" not found in %p(%s)", rsymbol, vername, handle, GetNameLib(dl->dllibs[nlib].lib));
+                SET_ERROR("Symbol \"%s@%s\" not found in %p(%s)", rsymbol, vername, handle, GetNameLib(lib));
             pthread_mutex_unlock(&mutex);
             return NULL;
         }
-    } else {
-        // for "self" dlopen
-        //  => look globably
-        //look in main elf first
-        int found = 0;
-        if(ElfGetSymTabStartEnd(my_context->elfs[0], &start, &end, rsymbol))
-            found = 1;
-        if(!found && GetGlobalSymbolStartEnd(my_context->maplib, rsymbol, &start, &end, NULL, -1, NULL, 0, NULL)) 
-            found = 1;
-        if(!found && GetSymTabStartEnd(my_context->maplib, rsymbol, &start, &end))
-            found = 1;
-        if(found) {
-            printf_dlsym_prefix(0, LOG_NEVER, "%p\n", (void*)start);
-            pthread_mutex_unlock(&mutex);
-            return (void*)start;
-        }
-        if(version==-1)
+    } else if(!dlsym_global(rsymbol, &start, &end, version, vername)) {
+        if(version==ELF_VERSION_DEFAULT)
             SET_ERROR("Symbol \"%s\" not found in %p)\n", rsymbol, handle);
         else
             SET_ERROR("Symbol \"%s@%s\" not found in %p)\n", rsymbol, vername, handle);
@@ -463,7 +468,7 @@ void* my_dlsym_internal(x64emu_t* emu, void *handle, void *symbol, int version, 
 void* my_dlsym(x64emu_t* emu, void *handle, void *symbol)
 {
     printf_dlsym(LOG_DEBUG, "%04d|Call to dlsym(%p, \"%s\")%s", GetTID(), handle, symbol, BOX64ENV(dlsym_error)?"":"\n");
-    void* ret = my_dlsym_internal(emu, handle, symbol, -1, NULL);
+    void* ret = my_dlsym_internal(emu, handle, symbol, ELF_VERSION_DEFAULT, NULL);
     #if 0
     char* symb = symbol;
     static char* previous = NULL;
@@ -485,7 +490,7 @@ void* my_dlsym(x64emu_t* emu, void *handle, void *symbol)
 
 void* my_dlvsym(x64emu_t* emu, void *handle, void *symbol, const char *vername)
 {
-    int version = (vername)?2:-1;
+    int version = vername ? 2 : ELF_VERSION_DEFAULT;
     printf_dlsym(LOG_DEBUG, "Call to dlvsym(%p, \"%s\", %s)%s", handle, symbol, vername?vername:"(nil)", BOX64ENV(dlsym_error)?"":"\n");
     return my_dlsym_internal(emu, handle, symbol, version, vername);
 }
@@ -497,9 +502,7 @@ static int my_dlclose_internal(x64emu_t* emu, void *handle)
     printf_dlsym(LOG_DEBUG, "Call to dlclose(%p)\n", handle);
     dlprivate_t *dl = my_context->dlprivate;
     CLEARERR;
-    size_t nlib = (size_t)handle;
-    --nlib;
-    // size_t is unsigned
+    size_t nlib = dl_handle_index(dl, handle);
     if(nlib>=dl->lib_sz) {
         SET_ERROR("Bad handle %p)\n", handle);
         printf_dlsym(LOG_DEBUG, "dlclose: %s\n", dl->last_msg);
@@ -524,14 +527,6 @@ int my_dlclose(x64emu_t* emu, void *handle)
     unlockLibLoader();
     return ret;
 }
-#ifdef ANDROID
-#ifndef RTLD_DL_SYMENT
-#define RTLD_DL_SYMENT 1
-#endif
-#ifndef RTLD_DL_LINKMAP
-#define RTLD_DL_LINKMAP 2
-#endif
-#endif
 
 static int my_dladdr1_internal(x64emu_t* emu, void *addr, void *i, void** extra_info, int flags)
 {
@@ -574,9 +569,7 @@ static int my_dlinfo_internal(x64emu_t* emu, void* handle, int request, void* in
     printf_dlsym(LOG_DEBUG, "Call to dlinfo(%p, %d, %p)\n", handle, request, info);
     dlprivate_t *dl = my_context->dlprivate;
     CLEARERR;
-    size_t nlib = (size_t)handle;
-    --nlib;
-    // size_t is unsigned
+    size_t nlib = dl_handle_index(dl, handle);
     if(nlib>=dl->lib_sz) {
         SET_ERROR("Bad handle %p)\n", handle);
         printf_dlsym(LOG_DEBUG, "dlinfo: %s\n", dl->last_msg);

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#define _GNU_SOURCE
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -265,15 +264,19 @@ uintptr_t RunAVX_0F(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
             for (int i = 0; i < 4; ++i)
                 if (isnan(EX->f[i]))
                     GX->ud[i] = EX->ud[i] | 0x00400000;
+                else if (EX->f[i] < 0)
+                    GX->ud[i] = 0xffc00000; // -NAN: a float store lets clang -fno-math-errno fold this into sqrtf
                 else
-                    GX->f[i] = (EX->f[i] < 0) ? (-NAN) : sqrtf(EX->f[i]);
+                    GX->f[i] = sqrtf(EX->f[i]);
             if(vex.l) {
                 GETEY;
                 for (int i = 0; i < 4; ++i)
                     if (isnan(EY->f[i]))
                         GY->ud[i] = EY->ud[i] | 0x00400000;
+                    else if (EY->f[i] < 0)
+                        GY->ud[i] = 0xffc00000; // -NAN
                     else
-                        GY->f[i] = (EY->f[i] < 0) ? (-NAN) : sqrtf(EY->f[i]);
+                        GY->f[i] = sqrtf(EY->f[i]);
             } else
                 GY->u128 = 0;
             fesetround(oldround);
@@ -399,26 +402,26 @@ uintptr_t RunAVX_0F(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
             GETGY;
             int oldround = mxcsr_setround(emu);
             for(int i=0; i<4; ++i) {
-                if(isnanf(VX->f[i])) {
+                if(isnan(VX->f[i])) {
                     GX->ud[i] = VX->ud[i] | 0x00400000;
-                } else if(isnanf(EX->f[i])) {
+                } else if(isnan(EX->f[i])) {
                     GX->ud[i] = EX->ud[i] | 0x00400000;
                 } else {
                     GX->f[i] = VX->f[i] + EX->f[i];
-                    if(isnanf(GX->f[i])) GX->ud[i] |= 0x80000000;
+                    if(isnan(GX->f[i])) GX->ud[i] |= 0x80000000;
                 }
             }
             if(vex.l) {
                 GETEY;
                 GETVY;
                 for(int i=0; i<4; ++i) {
-                    if(isnanf(VY->f[i])) {
+                    if(isnan(VY->f[i])) {
                         GY->ud[i] = VY->ud[i] | 0x00400000;
-                    } else if(isnanf(EY->f[i])) {
+                    } else if(isnan(EY->f[i])) {
                         GY->ud[i] = EY->ud[i] | 0x00400000;
                     } else {
                         GY->f[i] = VY->f[i] + EY->f[i];
-                        if(isnanf(GY->f[i])) GY->ud[i] |= 0x80000000;
+                        if(isnan(GY->f[i])) GY->ud[i] |= 0x80000000;
                     }
                 }
             } else
@@ -434,26 +437,26 @@ uintptr_t RunAVX_0F(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
             GETGY;
             int oldround = mxcsr_setround(emu);
             for(int i=0; i<4; ++i) {
-                if(isnanf(VX->f[i])) {
+                if(isnan(VX->f[i])) {
                     GX->ud[i] = VX->ud[i] | 0x00400000;
-                } else if(isnanf(EX->f[i])) {
+                } else if(isnan(EX->f[i])) {
                     GX->ud[i] = EX->ud[i] | 0x00400000;
                 } else {
                     GX->f[i] = VX->f[i] * EX->f[i];
-                    if(isnanf(GX->f[i])) GX->ud[i] |= 0x80000000;
+                    if(isnan(GX->f[i])) GX->ud[i] |= 0x80000000;
                 }
             }
             if(vex.l) {
                 GETEY;
                 GETVY;
                 for(int i=0; i<4; ++i) {
-                    if(isnanf(VY->f[i])) {
+                    if(isnan(VY->f[i])) {
                         GY->ud[i] = VY->ud[i] | 0x00400000;
-                    } else if(isnanf(EY->f[i])) {
+                    } else if(isnan(EY->f[i])) {
                         GY->ud[i] = EY->ud[i] | 0x00400000;
                     } else {
                         GY->f[i] = VY->f[i] * EY->f[i];
-                        if(isnanf(GY->f[i])) GY->ud[i] |= 0x80000000;
+                        if(isnan(GY->f[i])) GY->ud[i] |= 0x80000000;
                     }
                 }
             } else
@@ -469,7 +472,7 @@ uintptr_t RunAVX_0F(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
             if (vex.l) {
                 #ifdef RV64
                 for (int i = 1; i >= 0; --i) {
-                    if (isnanf(EX->f[i + 2]))
+                    if (isnan(EX->f[i + 2]))
                         GY->q[i] = ((uint64_t)(EX->ud[i + 2] & 0x80000000) << 32)
                                  | ((uint64_t)(EX->ud[i + 2] & 0x007fffff) << 29)
                                  | 0x7ff8000000000000ULL;
@@ -484,7 +487,7 @@ uintptr_t RunAVX_0F(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
                 GY->u128 = 0;
             #ifdef RV64
             for (int i = 1; i >= 0; --i) {
-                if (isnanf(EX->f[i]))
+                if (isnan(EX->f[i]))
                     GX->q[i] = ((uint64_t)(EX->ud[i] & 0x80000000) << 32)
                              | ((uint64_t)(EX->ud[i] & 0x007fffff) << 29)
                              | 0x7ff8000000000000ULL;
@@ -526,26 +529,26 @@ uintptr_t RunAVX_0F(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
             GETGY;
             int oldround = mxcsr_setround(emu);
             for(int i=0; i<4; ++i) {
-                if(isnanf(VX->f[i])) {
+                if(isnan(VX->f[i])) {
                     GX->ud[i] = VX->ud[i] | 0x00400000;
-                } else if(isnanf(EX->f[i])) {
+                } else if(isnan(EX->f[i])) {
                     GX->ud[i] = EX->ud[i] | 0x00400000;
                 } else {
                     GX->f[i] = VX->f[i] - EX->f[i];
-                    if(isnanf(GX->f[i])) GX->ud[i] |= 0x80000000;
+                    if(isnan(GX->f[i])) GX->ud[i] |= 0x80000000;
                 }
             }
             if(vex.l) {
                 GETEY;
                 GETVY;
                 for(int i=0; i<4; ++i) {
-                    if(isnanf(VY->f[i])) {
+                    if(isnan(VY->f[i])) {
                         GY->ud[i] = VY->ud[i] | 0x00400000;
-                    } else if(isnanf(EY->f[i])) {
+                    } else if(isnan(EY->f[i])) {
                         GY->ud[i] = EY->ud[i] | 0x00400000;
                     } else {
                         GY->f[i] = VY->f[i] - EY->f[i];
-                        if(isnanf(GY->f[i])) GY->ud[i] |= 0x80000000;
+                        if(isnan(GY->f[i])) GY->ud[i] |= 0x80000000;
                     }
                 }
             } else
@@ -560,7 +563,7 @@ uintptr_t RunAVX_0F(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
             GETVX;
             GETGY;
             for(int i=0; i<4; ++i)
-                if (isnanf(VX->f[i]) || isnanf(EX->f[i]) || islessequal(EX->f[i], VX->f[i]))
+                if (isnan(VX->f[i]) || isnan(EX->f[i]) || islessequal(EX->f[i], VX->f[i]))
                     GX->f[i] = EX->f[i];
                 else
                     GX->f[i] = VX->f[i];
@@ -568,7 +571,7 @@ uintptr_t RunAVX_0F(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
                 GETEY;
                 GETVY;
                 for(int i=0; i<4; ++i)
-                    if (isnanf(VY->f[i]) || isnanf(EY->f[i]) || islessequal(EY->f[i], VY->f[i]))
+                    if (isnan(VY->f[i]) || isnan(EY->f[i]) || islessequal(EY->f[i], VY->f[i]))
                         GY->f[i] = EY->f[i];
                     else
                         GY->f[i] = VY->f[i];
@@ -583,26 +586,26 @@ uintptr_t RunAVX_0F(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
             GETGY;
             int oldround = mxcsr_setround(emu);
             for(int i=0; i<4; ++i) {
-                if(isnanf(VX->f[i])) {
+                if(isnan(VX->f[i])) {
                     GX->ud[i] = VX->ud[i] | 0x00400000;
-                } else if(isnanf(EX->f[i])) {
+                } else if(isnan(EX->f[i])) {
                     GX->ud[i] = EX->ud[i] | 0x00400000;
                 } else {
                     GX->f[i] = VX->f[i] / EX->f[i];
-                    if(isnanf(GX->f[i])) GX->ud[i] |= 0x80000000;
+                    if(isnan(GX->f[i])) GX->ud[i] |= 0x80000000;
                 }
             }
             if(vex.l) {
                 GETEY;
                 GETVY;
                 for(int i=0; i<4; ++i) {
-                    if(isnanf(VY->f[i])) {
+                    if(isnan(VY->f[i])) {
                         GY->ud[i] = VY->ud[i] | 0x00400000;
-                    } else if(isnanf(EY->f[i])) {
+                    } else if(isnan(EY->f[i])) {
                         GY->ud[i] = EY->ud[i] | 0x00400000;
                     } else {
                         GY->f[i] = VY->f[i] / EY->f[i];
-                        if(isnanf(GY->f[i])) GY->ud[i] |= 0x80000000;
+                        if(isnan(GY->f[i])) GY->ud[i] |= 0x80000000;
                     }
                 }
             } else
@@ -617,7 +620,7 @@ uintptr_t RunAVX_0F(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
             GETVX;
             GETGY;
             for(int i=0; i<4; ++i)
-                if (isnanf(VX->f[i]) || isnanf(EX->f[i]) || isgreaterequal(EX->f[i], VX->f[i]))
+                if (isnan(VX->f[i]) || isnan(EX->f[i]) || isgreaterequal(EX->f[i], VX->f[i]))
                     GX->f[i] = EX->f[i];
                 else
                     GX->f[i] = VX->f[i];
@@ -625,7 +628,7 @@ uintptr_t RunAVX_0F(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
                 GETEY;
                 GETVY;
                 for(int i=0; i<4; ++i)
-                    if (isnanf(VY->f[i]) || isnanf(EY->f[i]) || isgreaterequal(EY->f[i], VY->f[i]))
+                    if (isnan(VY->f[i]) || isnan(EY->f[i]) || isgreaterequal(EY->f[i], VY->f[i]))
                         GY->f[i] = EY->f[i];
                     else
                         GY->f[i] = VY->f[i];
@@ -639,14 +642,17 @@ uintptr_t RunAVX_0F(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
                 if(vex.v!=0) {
                     EmitSignal(emu, X64_SIGILL, (void*)R_RIP, 0);
                 } else {
-                    memset(emu->ymm, 0, sizeof(sse_regs_t)*((vex.rex.is32bits)?8:16));
+                    for(int i=0; i<((vex.rex.is32bits)?8:16); ++i)
+                        getYMM(emu, i)->u128 = 0;
                 }
             } else {    // VZEROALL
                 if(vex.v!=0) {
                     EmitSignal(emu, X64_SIGILL, (void*)R_RIP, 0);
                 } else {
-                    memset(emu->xmm, 0, sizeof(sse_regs_t)*((vex.rex.is32bits)?8:16));
-                    memset(emu->ymm, 0, sizeof(sse_regs_t)*((vex.rex.is32bits)?8:16));
+                    for(int i=0; i<((vex.rex.is32bits)?8:16); ++i) {
+                        getXMM(emu, i)->u128 = 0;
+                        getYMM(emu, i)->u128 = 0;
+                    }
                 }
             }
             break;

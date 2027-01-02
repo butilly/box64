@@ -30,6 +30,21 @@ typedef struct rex_s {
     uint64_t    offset;
 } rex_t;
 
+static inline int x87_updates_ip(uint8_t opcode, uintptr_t addr)
+{
+    if (opcode < 0xD8 || opcode > 0xDF || !BOX64ENV(x87fip))
+        return 0;
+
+    uint8_t modrm = *(const uint8_t*)addr;
+    if (modrm < 0xC0) {
+        // FLDENV, FLDCW, FNSTENV, FNSTCW, FRSTOR, FNSAVE and FNSTSW
+        return !((opcode == 0xD9 || opcode == 0xDD) && (modrm & 0x20));
+    }
+    if (opcode == 0xDB && (modrm & 0xF8) == 0xE0) // FNCLEX, FNINIT and 8087 controls
+        return 0;
+    return opcode != 0xDF || modrm != 0xE0; // FNSTSW AX
+}
+
 #define VEX_P_NONE  0
 #define VEX_P_66    1
 #define VEX_P_F3    2
@@ -58,6 +73,11 @@ static inline void mxcsr_raise_invalid(x64emu_t* emu)
 {
     emu->mxcsr.f.MXCSR_IE = 1;
     box64_feraise_invalid();
+}
+
+static inline void mxcsr_raise_precision(x64emu_t* emu)
+{
+    emu->mxcsr.f.MXCSR_PE = 1;
 }
 
 /* Apply guest MXCSR rounding mode and return the previous host mode. */
@@ -131,6 +151,8 @@ reg64_t* GetEbO(x64emu_t *emu, uintptr_t* addr, rex_t rex, uint8_t v, uint8_t de
 reg64_t* TestEbO(x64test_t *test, uintptr_t* addr, rex_t rex, uint8_t v, uint8_t delta, uintptr_t offset);
 reg64_t* GetEd(x64emu_t *emu, uintptr_t* addr, rex_t rex, uint8_t v, uint8_t delta);
 reg64_t* TestEd(x64test_t *test, uintptr_t* addr, rex_t rex, uint8_t v, uint8_t delta);
+reg64_t* TestEd1(x64test_t *test, uintptr_t* addr, rex_t rex, uint8_t v, uint8_t delta);
+reg64_t* TestEd2(x64test_t *test, uintptr_t* addr, rex_t rex, uint8_t v, uint8_t delta);
 reg64_t* TestEd4(x64test_t *test, uintptr_t* addr, rex_t rex, uint8_t v, uint8_t delta);
 reg64_t* TestEd4O(x64test_t *test, uintptr_t* addr, rex_t rex, uint8_t v, uint8_t delta, uintptr_t offset);
 reg64_t* TestEd8(x64test_t *test, uintptr_t* addr, rex_t rex, uint8_t v, uint8_t delta);

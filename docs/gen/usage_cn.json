@@ -85,6 +85,13 @@
       "1": "仅生成对齐的原子操作，代码更快更小，但在非对齐数据地址上执行 LOCK 前缀指令时会导致 SIGBUS。"
     }
   },
+  "BOX64_DYNAREC_ALIGNMENT": {
+    "description": "当动态重编译生成的代码块因访问未对齐的内存地址而触发异常时，此选项决定是否重新编译该代码块。Linux 构建暂不支持此选项。",
+    "options": {
+      "0": "将触发异常的指令就地替换为普通访存指令，跳过代码块的重新编译。速度较快，但修补后的代码块可能无法维持原有的内存访问顺序。",
+      "1": "捕获对齐异常时重新编译代码块。速度较慢，但能更准确地维持内存访问顺序，运行也更稳定。"
+    }
+  },
   "BOX64_DYNAREC_BIGBLOCK": {
     "description": "尝试构建更大的代码块以提高性能。",
     "options": {
@@ -107,7 +114,7 @@
       "0": "不优化 CALL/RET，使用跳转表。",
       "1": "尝试优化 CALL/RET，在可能的情况下跳过跳转表。",
       "2": "尝试优化 CALL/RET，在可能的情况下跳过跳转表，同时增加对返回到脏/已修改代码块的代码的处理。在 WowBox64 上不可用。",
-      "3": "在 2 的基础上，对叶子函数进行分析，并将符合条件的叶子函数体复制到调用方。目前仅支持龙架构。"
+      "3": "在 2 的基础上，额外跟踪代码块的使用情况，避免回收仍在使用中的代码块。"
     }
   },
   "BOX64_DYNAREC_DF": {
@@ -263,10 +270,10 @@
     }
   },
   "BOX64_DYNAREC_TBB": {
-    "description": "启用或禁用 libtbb 检测。",
+    "description": "检测 oneTBB（静态链接或 libtbb），并为其调度器代码范围模拟 x86 TSO。",
     "options": {
-      "0": "不检测 libtbb。",
-      "1": "检测 libtbb 并应用保守设置。"
+      "0": "不检测 oneTBB。",
+      "1": "检测 oneTBB 并对其调度器代码范围应用 strongmem=4。"
     }
   },
   "BOX64_DYNAREC_TEST": {
@@ -298,26 +305,11 @@
       "1": "追踪代码块，会大幅降低程序速度并生成大量日志。"
     }
   },
-  "BOX64_DYNAREC_VOLATILE_METADATA": {
-    "description": "使用从 PE 文件解析的 volatile 元数据，仅对 64 位 Windows 游戏有效。",
-    "options": {
-      "0": "不使用 volatile 元数据。",
-      "1": "使用 volatile 元数据，将指导 Box64 进行更好的强内存模拟。"
-    }
-  },
   "BOX64_DYNAREC_WAIT": {
     "description": "是否等待代码块构建完成。",
     "options": {
       "0": "不等待，改用解释器，可能在大量多线程或 JIT 程序上略微加速。",
       "1": "等待代码块构建完成。"
-    }
-  },
-  "BOX64_DYNAREC_WEAKBARRIER": {
-    "description": "调整内存屏障以减少强内存模拟的性能影响。",
-    "options": {
-      "0": "使用常规安全屏障。",
-      "1": "使用弱屏障以获得更多性能提升。",
-      "2": "包含 1 的全部内容，外加禁用最后的写屏障。"
     }
   },
   "BOX64_DYNAREC_X87DOUBLE": {
@@ -462,13 +454,6 @@
       "XXXX:YYYY": "强制加载库 XXXX 和 YYYY。"
     }
   },
-  "BOX64_LIBCEF": {
-    "description": "检测 libcef 并应用 BOX64_MALLOC_HACK 设置。",
-    "options": {
-      "0": "不执行任何操作。",
-      "1": "检测 libcef，并在检测到时应用 BOX64_MALLOC_HACK=2。"
-    }
-  },
   "BOX64_LIBGL": {
     "description": "设置 libGL 的名称。",
     "options": {
@@ -489,14 +474,6 @@
       "1": "启用最小级别的 Box64 日志。",
       "2": "启用调试级别的 Box64 日志。",
       "3": "启用详细级别的 Box64 日志。"
-    }
-  },
-  "BOX64_MALLOC_HACK": {
-    "description": "挂钩 malloc 操作符时的行为。",
-    "options": {
-      "0": "不允许重定向 malloc 操作符，重写代码使用常规函数。",
-      "1": "允许重定向 malloc 操作符。",
-      "2": "与 0 类似，但追踪特殊的 mmap/free（某些内联的重定向函数无法被重定向）。"
     }
   },
   "BOX64_MAXCPU": {
@@ -523,7 +500,8 @@
   "BOX64_NODYNAREC": {
     "description": "在指定的地址范围内禁止创建代码块，有助于调试 DynaRec 和解释器之间的行为差异。",
     "options": {
-      "0xXXXXXXXX-0xYYYYYYYY": "定义禁止创建代码块 的范围（左闭右开）。"
+      "0xXXXXXXXX-0xYYYYYYYY": "定义禁止创建代码块 的范围（左闭右开）。",
+      "0xXXXXXXXX-0xYYYYYYYY:0xAAAAAAAA-0xBBBBBBBB": "定义多个以':'分隔的禁止创建代码块的范围（左闭右开）。"
     }
   },
   "BOX64_NODYNAREC_DELAY": {
@@ -793,7 +771,7 @@
       "1": "启用追踪输出。",
       "symbolname": "仅对 `symbolname` 启用追踪输出。",
       "0xXXXXXXX-0xYYYYYYY": "对指定地址范围（左闭右开）启用追踪输出。",
-      "0xXXXXXXX:0xYYYYYYY:0xZZZZZZZ": "对指定地址列表启用追踪输出。"
+      "0xXXXXXXX:0xYYYYYYY:0xZZZZZZZ": "对指定列表启用追踪输出，各项以':'分隔，可为单个地址或 start-end 范围。"
     }
   },
   "BOX64_UNITYPLAYER": {
@@ -836,6 +814,13 @@
     "options": {
       "0": "不调用 XInitThreads。",
       "1": "一旦加载 libX11 就调用 XInitThreads。"
+    }
+  },
+  "BOX64_X87FIP": {
+    "description": "模拟 x87 指令指针（FIP），供 32 位程序从保存的 FPU 状态中读取。",
+    "options": {
+      "0": "禁用 FIP 模拟。",
+      "1": "记录上一条非控制类 x87 指令的地址。"
     }
   },
   "BOX64_X87_NO80BITS": {

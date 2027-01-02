@@ -124,8 +124,8 @@ GO(__bzero, vEpL)
 GOW(calloc, pELL)
 // callrpc
 //GOW(canonicalize_file_name, pEp)
-GO(capget, iFpp)
-GO(capset, iFpp)
+GO(capget, iEpp)
+GO(capset, iEpp)
 //GO(catclose, iEp)
 //GO(catgets, pEpiip)
 //GO(catopen, pEpi)
@@ -183,8 +183,9 @@ GO(creat64, iEpu)
 // create_module    // Weak
 GO(ctermid, tEp)
 GOM(ctime, pErl_)   //%noE
-GO2(__ctime64, pEp, ctime)
+GO2(__ctime64, pEp, my32_ctime)
 GO(ctime_r, pErl_p)
+GO2(__ctime64_r, pEpp, ctime_r)
 DATAM(__ctype_b, 4)
 GOM(__ctype_b_loc, pEEv)
 GOW(__ctype_get_mb_cur_max, LEv)
@@ -230,7 +231,7 @@ GOW2(dl_iterate_phdr, iEEpp, my_dl_iterate_phdr) //%%
 // _dl_vsym
 GOW(dn_expand, iFppppi)
 //GOW(dngettext, pEpppu)
-//GOM(dprintf, iEEipV)
+GOM(dprintf, iEEipV)    //%%
 GOM(__dprintf_chk, iEEiipV)	//%%
 GO(drand48, dEv)
 // drand48_r
@@ -296,11 +297,11 @@ GOM(__errno_location, pEEv)
 //GO(ether_ntohost, iEpp)
 //GOW(euidaccess, iEpi)
 GO(eventfd, iEui)
-//GO(eventfd_read, iEip)
-//GO(eventfd_write, iEiU)
+GO(eventfd_read, iEip)
+GO(eventfd_write, iEiU)
 GO2(execl, iEEpV, my32_execv)
 //GO2(execle, iEEpV, my32_execve)  // Nope! This one needs wrapping, because is char*, char*, ..., char*[]
-GO2(execlp, iEpV, my32_execvp)
+GO2(execlp, iEEpV, my32_execvp)
 GOWM(execv, iEEpp)      //%%
 GOM(execve, iEEppp)     //%% and this one too...
 GOWM(execvp, iEEpp)     //%%
@@ -322,7 +323,7 @@ GO(fclose, iES)
 GOW(fcloseall, iEv)
 GOM(fcntl, iEEiiN)   //%% this also use a vararg for 3rd argument
 GOM(__fcntl, iEEiiN) //%%
-GO2(__fcntl_time64, iEiiN, my_fcntl)
+GO2(__fcntl_time64, iEEiiN, my32_fcntl64)
 GOM(fcntl64, iEEiiN) //%%
 //GO(fcvt, pEdipp)
 //GO(fcvt_r, iEdipppL)
@@ -433,7 +434,7 @@ GOM(fstat64, iEip)  //%%,noE
 GOM(__fstat64_time64, iFEip)
 GOM(fstatat, iEEippi)
 GOM(fstatat64, iEEippi)
-GO2(__fstatat64_time64, iEippi, fstatat)
+GOM(__fstatat64_time64, iEEippi)
 GOWM(fstatfs, iEip) //%%,noE
 GOWM(fstatfs64, iEip)    //%%,noE
 GOM(fstatvfs, iEEip)
@@ -456,7 +457,7 @@ GOM(ftw, iEEppi)         //%%
 GOM(ftw64, iEEppi)       //%%
 GOW(funlockfile, vFS)
 GOM(futimens, iEEip)
-GO2(__futimens64, iEip, futimens)
+GOM(__futimens64, iEEip)
 GOWM(futimes, iEEip)
 //GO(futimesat, iEippp)
 // fwide
@@ -653,7 +654,7 @@ GOM(globfree64, vEEp)           //%%
 // glob_pattern_p   // Weak
 GOM(gmtime, pEEp)
 GOM(__gmtime64, pEEp)
-GO2(__gmtime_r, pEpp, my32_gmtime_r)
+GO2(__gmtime_r, pEEpp, my32_gmtime_r)
 GOWM(gmtime_r, pEEpp)
 GO(gnu_dev_major, uEU)
 GO(gnu_dev_makedev, UEuu)
@@ -734,7 +735,7 @@ GOW(initstate_r, iEupuBpppiiip_)
 GO(innetgr, iEpppp)
 GO(inotify_add_watch, iEipu)
 GO(inotify_init, iEv)
-GO(inotify_init1, iEi)
+GO(inotify_init1, iEO)
 GO(inotify_rm_watch, iEii)
 // insque
 // __internal_endnetgrent
@@ -1096,7 +1097,8 @@ GO(lsetxattr, iEpppLi)
 //GO(lutimes, iEpp)
 GOM(__lxstat, iEEipp)       //%%
 GOM(__lxstat64, iEEipp)     //%%
-GO(madvise, iEpLi)
+GO2(__madvise, iEEpLi, my_madvise)       //%%
+GOW2(madvise, iEEpLi, my_madvise)        //%%
 GOWM(makecontext, vEEppiV)   //%%
 GOW(mallinfo, pEv)
 GOM(malloc, pEL)            //%%,noE
@@ -1155,14 +1157,15 @@ GO(mkdtemp, pEp)
 GO(mkfifo, iEpu)
 //GO(mkfifoat, iEipu)
 GO(mknod, iEpuU)
-GO(mkostemp, iEpi)
-GO(mkostemp64, iEpi)
+GO(mkostemp, iEpO)
+GO(mkostemp64, iEpO)
 GO(mkstemp, iEp)
 GO(mkstemp64, iEp)
 //GO(mktemp, pEp)
 GO(mktime, LEbiiiiiiiiilt_)
-GO2(__mktime64, LEp, mktime)
+GO2(__mktime64, IEbiiiiiiiiilt_, mktime)
 GO(mlock, iEpL)
+GO(mlock2, iEpLu)
 GO(mlockall, iEi)
 GOM(mmap, pEEpLiiil)    //%%
 GOM(mmap64, pEEpLiiiI)  //%%
@@ -1275,7 +1278,7 @@ GOW(pathconf, lEpi)
 GOW(pause, iEv)
 GO(pclose, iES)
 GO(perror, vEp)
-GOW(personality, iFL)
+GOW(personality, iEL)
 GOW(pipe, iEp)
 // __pipe
 GOW(pipe2, iEpO) // assuming this works the same as pipe, so pointer for array of 2 int
@@ -1287,12 +1290,13 @@ GOW(pipe2, iEpO) // assuming this works the same as pipe, so pointer for array o
 // pmap_unset
 GOW(poll, iEpLi)    // poll have an array of struct as 1st argument
 GO(__poll, iEpLi)
+GOM(__ppoll64, iFEpupp)
 GO(popen, SEpp)
 GO(posix_fadvise, iEilli)
 GO(posix_fadvise64, iEiIIi)
 GO(posix_fallocate, iEill)
 GO(posix_fallocate64, iEiII)
-GO(posix_madvise, iEpLi)
+GO2(posix_madvise, iEEpLi, my_posix_madvise) //%%
 GOW(posix_memalign, iEBp_LL)
 // posix_openpt // Weak
 GOM(posix_spawn, iEEpppppp) //%%
@@ -1317,6 +1321,10 @@ GOM(posix_spawn_file_actions_addopen, iEEpipOi) //%%
 GOM(posix_spawn_file_actions_destroy, iEEp) //%%
 GOM(posix_spawn_file_actions_init, iEEp)    //%%
 GOM(posix_spawnp, iEEpppppp) //%%
+GO2(pidfd_open, iEEiu, my_pidfd_open)
+GO2(pidfd_send_signal, iEEiipu, my32_pidfd_send_signal)
+GO2(pidfd_getfd, iEEiiu, my_pidfd_getfd)
+GO(pkey_mprotect, iEpLii)
 GO(ppoll, iEpurLL_p)
 GO(__ppoll_chk, iEpurLL_pL)
 GOWM(prctl, iEEiLLLL)
@@ -1437,21 +1445,21 @@ GO(removexattr, iEpp)
 // remque
 GO(rename, iEpp)
 GO(renameat, iEipip)
-//GO(renameat2, iEipipu)
+GOM(renameat2, iFEipipu)
 // _res // type B
 //GOW(re_search, iEppiiip)
 //GOW(re_search_2, iEppipiiipi)
 // re_set_registers // Weak
 GOW(re_set_syntax, LEL)
 // _res_hconf   // type B
-GO(__res_iclose, vEpi)
+GOM(__res_iclose, vEEpi)
 GO(__res_init, iEv)
 //GO(__res_maybe_init, iEpi)
-GO(__res_nclose, vEp)
-GO(__res_ninit, iEp)
+GOM(__res_nclose, vEEp)
+GOM(__res_ninit, iEEp)
 //DATA(__resp, 4)
-GOW(res_nquery, iFppiipi)
-GOW(res_nsearch, iFppiipi)
+GOWM(res_nquery, iEEppiipi)
+GOWM(res_nsearch, iEEppiipi)
 // __res_randomid
 GOM(__res_state, pEEv)
 //DATA(re_syntax_options, 4)    // type B
@@ -1618,7 +1626,7 @@ GO(sigismember, iEpi)
 // __sigismember
 GOM(siglongjmp, vEEip) //%%
 GOW2(signal, pEEip, my_signal)
-GO(signalfd, iFipi)
+GO(signalfd, iEipi)
 GO(__signbit, iEd)
 GO(__signbitf, iEf)
 // sigorset
@@ -1630,7 +1638,7 @@ GOW(sigprocmask, iEipp)
 // sigrelse
 // sigreturn    // Weak
 GOM(sigset, pEEip) //%%
-GOM(__sigsetjmp, iEEp) //%%
+GOM(__sigsetjmp, iEEpi) //%%
 GOW(sigsetmask, iEi)
 // sigstack
 GOW(sigsuspend, iEp)
@@ -1714,6 +1722,7 @@ GOW(strerror_r, tEipL)
 // strfmon_l    // Weak
 // strfry
 GO(strftime, LEpLpriiiiiiiiilt_)
+GOM(strfromf128, iEEpupuuuuu)   //%% the __float128 is 16-byte aligned on the stack, after a padding
 GO(__strftime_l, LEpLpriiiiiiiiilt_a)
 GOW(strftime_l, LEpLpriiiiiiiiilt_a)
 GO(__strlcpy_chk, LEppLL)
@@ -1754,6 +1763,8 @@ GO(__strtod_l, dEpBp_a)
 GOW(strtod_l, dEpBp_a)
 GO(strtof, fEpBp_)
 GO(__strtof_internal, fEpBp_p)
+GOS(strtof128, pEEppBp_)   //%% return a __float128, so its address is on the stack, as a shadow 1st element
+GOS(strtof128_l, pEEppBp_a) //%% return a __float128, so its address is on the stack, as a shadow 1st element
 GO(__strtof_l, fEpBp_a)
 //GOW(strtof_l, fEppu)
 //GO(strtoimax, IEppi)
@@ -1763,12 +1774,12 @@ GOW(strtok_r, pEppbp_)
 // __strtok_r_1c
 GOM(strtol, lEpBp_i)    //%%,noE
 #ifdef HAVE_LD80BITS
-//GO(strtold, DEpp)
+GO(strtold, DEpBp_)
 //GO(__strtold_internal, DEppi)
 GO(__strtold_l, DEpBp_a)
 GOW(strtold_l, DEpBp_a)
 #else
-//GO(strtold, KEpp)
+GO2(strtold, KEpBp_, strtod)
 //GO2(__strtold_internal, KEppi, __strtod_internal)
 GO2(__strtold_l, KEpBp_a, __strtod_l)
 GOW2(strtold_l, KEpBp_a, strtod_l)
@@ -1781,7 +1792,7 @@ GO(__strtoll_internal, IEpBp_ii)
 GO(__strtoll_l, IEpBp_ia)
 GO2(__isoc23_strtoll_l, IEpBp_ia, __strtoll_l)
 GOW(strtoll_l, IEpBp_ia)
-GOW(strtoq, IEppi)  // is that ok?
+GOW(strtoq, IEpBp_i)
 GOM(strtoul, LEpBp_i)   //%%,noE
 GO2(__strtoul_internal, LEpBp_ii, my32_strtoul) //%%,noE
 GO(strtoull, UEpBp_i)
@@ -1792,7 +1803,7 @@ GO(__strtoull_l, UEpBp_ia)
 GO2(__isoc23_strtoull_l, UEpBp_ia, __strtoull_l)
 GOW(strtoull_l, UEpBp_ia)
 //GO(strtoumax, UEppi)
-GOW(strtouq, UEppi) // ok?
+GOW(strtouq, UEpBp_i)
 GOW(strverscmp, iEpp)
 // __strverscmp
 GO(strxfrm, uEppL)
@@ -1879,7 +1890,7 @@ GOM(timegm, lEEriiiiiiiiilt_)   //%%
 // timelocal    // Weak
 GO(timerfd_create, iEii)
 //GO(timerfd_gettime, iEip)
-GO(timerfd_settime, iEiirLL_BLL_)
+GO(timerfd_settime, iEiirLLLL_BLLLL_)
 GOW(times, iEBllll_)
 DATAM(timezone, 4)
 DATAM(__timezone, 4)   // type B
@@ -1934,7 +1945,7 @@ GOW(unlink, iEp)
 GO(unlinkat, iEipi)
 GO(unlockpt, iEi)
 GOW(unsetenv, iEp)
-// unshare
+GO(unshare, iEi)
 //GOW(updwtmp, vEpp)
 // updwtmpx
 // uselib

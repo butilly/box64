@@ -7,13 +7,16 @@
 #include <sys/mman.h>
 #include <ucontext.h>
 #include <setjmp.h>
-#ifndef ANDROID
+#ifdef USE_BACKTRACE
 #include <execinfo.h>
 #endif
 
 #include "x64_signals.h"
 #include "box64context.h"
 #include "custommem.h"
+#ifdef LIBBOX64
+#include "hostmaps.h"
+#endif
 #include "debug.h"
 #include "elfloader.h"
 #include "emit_signals.h"
@@ -69,7 +72,7 @@ void EmitSignal(x64emu_t* emu, int sig, void* addr, int code)
             void* buffer[BT_BUF_SIZE];
             char** strings;
 
-            #ifndef ANDROID
+            #ifdef USE_BACKTRACE
             nptrs = backtrace(buffer, BT_BUF_SIZE);
             strings = backtrace_symbols(buffer, nptrs);
             if (strings) {
@@ -116,7 +119,14 @@ void CheckExec(x64emu_t* emu, uintptr_t addr)
 {
     if (box64_pagesize != 4096)
         return; // disabling the test, 4K pagesize simlation isn't good enough for this
-    while ((getProtection/*_fast*/(addr) & (PROT_EXEC | PROT_READ)) != (PROT_EXEC | PROT_READ)) {
+    while (1) {
+        uint32_t prot = getProtection(addr);
+        if ((prot & (PROT_EXEC | PROT_READ)) == (PROT_EXEC | PROT_READ))
+            break;
+        #ifdef LIBBOX64
+        if (!prot && hostPageIsExec(addr & ~(uintptr_t)(box64_pagesize - 1)))
+            return;
+        #endif
         R_RIP = addr; // incase there is a slight difference
         EmitSignal(emu, X64_SIGSEGV, (void*)addr, 0xecec);
     }

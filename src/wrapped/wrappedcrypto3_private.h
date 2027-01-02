@@ -918,7 +918,7 @@ GOM(CRYPTO_set_locking_callback, vFEp)
 //GO(CRYPTO_set_mem_debug_functions, 
 //GO(CRYPTO_set_mem_debug_options, 
 //GO(CRYPTO_set_mem_ex_functions, 
-//GOM(CRYPTO_set_mem_functions, iFEppp)
+GOM(CRYPTO_set_mem_functions, iFEppp)
 GO(CRYPTO_strdup, pFppi)
 //GO(CRYPTO_thread_id, 
 //GO(CRYPTO_THREADID_cmp, 
@@ -1853,7 +1853,9 @@ GO(EVP_CIPHER_CTX_get_app_data, pFp)
 GO(EVP_CIPHER_CTX_get_block_size, iFp)
 GO(EVP_CIPHER_CTX_get_iv_length, iFp)
 GO(EVP_CIPHER_CTX_get_key_length, iFp)
+GO(EVP_CIPHER_CTX_get_nid, iFp)
 GO(EVP_CIPHER_CTX_get_original_iv, iFppL)
+GO(EVP_CIPHER_CTX_get_params, iFpp)
 GO(EVP_CIPHER_CTX_get_updated_iv, iFppL)
 GO(EVP_CIPHER_CTX_init, vFp)
 //GO(EVP_CIPHER_CTX_iv_length, 
@@ -1866,6 +1868,7 @@ GO(EVP_CIPHER_CTX_set_app_data, vFpp)
 GO(EVP_CIPHER_CTX_set_flags, vFpi)
 GO(EVP_CIPHER_CTX_set_key_length, iFpi)
 GO(EVP_CIPHER_CTX_set_padding, iFpi)
+GO(EVP_CIPHER_CTX_set_params, iFpp)
 GO(EVP_CIPHER_CTX_test_flags, iFpi)
 //GOM(EVP_CIPHER_do_all, vFEpp)
 //GOM(EVP_CIPHER_do_all_sorted, vFEpp)
@@ -1877,6 +1880,7 @@ GO(EVP_CIPHER_free, vFp)
 GO(EVP_CIPHER_get_asn1_iv, iFpp)
 GO(EVP_CIPHER_get_iv_length, iFp)
 GO(EVP_CIPHER_get_key_length, iFp)
+GO(EVP_CIPHER_get_nid, iFp)
 GO(EVP_CipherInit, iFppppi)
 GO(EVP_CipherInit_ex, iFpppppi)
 GO(EVP_CipherInit_ex2, iFppppip)
@@ -2772,6 +2776,7 @@ GO(OPENSSL_sk_value, pFpi)
 //GO(OPENSSL_stderr, 
 GO(OPENSSL_strcasecmp, iFpp)
 GO(OPENSSL_strncasecmp, iFppL)
+GO(OPENSSL_thread_stop, vFv)
 //GO(OPENSSL_uni2asc, 
 //GO(OPENSSL_wipe_cpu, 
 GO(OpenSSL_version, pFi)
@@ -2827,9 +2832,10 @@ GO(OSSL_PARAM_BLD_to_param, pFp)
 GOM(OSSL_PARAM_construct_end, pFEp)
 GOM(OSSL_PARAM_construct_int, pFEppp)
 GOM(OSSL_PARAM_construct_octet_string, pFEpppL)
+GOM(OSSL_PARAM_construct_size_t, pFEppp)
 GOM(OSSL_PARAM_construct_uint, pFEppp)
 GOM(OSSL_PARAM_construct_utf8_string, pFEpppL)
-GO(OSSL_PARAM_construct_uint64, pFppp)
+GOM(OSSL_PARAM_construct_uint64, pFEppp)
 GO(OSSL_PARAM_free, vFp)
 GO(OSSL_PARAM_get_BN, iFpp)
 GO(OSSL_PARAM_get_octet_string_ptr, iFppp)
@@ -2999,7 +3005,7 @@ GOM(PEM_X509_INFO_read_bio, pFEpppp)
 //GO(PKCS12_BAGS_new, 
 //GO(PKCS12_certbag2x509, 
 //GO(PKCS12_certbag2x509crl, 
-GO(PKCS12_create, pFppppp)
+GO(PKCS12_create, pFpppppiiiii)
 //GO(PKCS12_decrypt_skey, 
 GO(PKCS12_free, vFp)
 //GO(PKCS12_gen_mac, 
